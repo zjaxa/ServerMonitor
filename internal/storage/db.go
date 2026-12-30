@@ -254,6 +254,38 @@ func migrate(sqlDB *sql.DB) error {
 			value TEXT NOT NULL,
 			updated_at INTEGER NOT NULL
 		);`,
+		`CREATE TABLE IF NOT EXISTS server_traffic_quotas (
+			server_id INTEGER PRIMARY KEY,
+			enabled INTEGER NOT NULL DEFAULT 0,
+			monthly_limit_bytes INTEGER NOT NULL DEFAULT 0,
+			billing_direction TEXT NOT NULL DEFAULT 'both',
+			reset_day INTEGER NOT NULL DEFAULT 1,
+			baseline_used_bytes INTEGER NOT NULL DEFAULT 0,
+			baseline_cycle_key TEXT NOT NULL DEFAULT '',
+			cycle_key TEXT NOT NULL DEFAULT '',
+			cycle_start_at INTEGER NOT NULL DEFAULT 0,
+			cycle_end_at INTEGER NOT NULL DEFAULT 0,
+			accumulated_bytes INTEGER NOT NULL DEFAULT 0,
+			last_sample_ts INTEGER NOT NULL DEFAULT 0,
+			last_snapshot_ts INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL,
+			FOREIGN KEY (server_id) REFERENCES servers(id) ON DELETE CASCADE
+		);`,
+		`CREATE TABLE IF NOT EXISTS agent_traffic_snapshots (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			server_id INTEGER NOT NULL,
+			ts INTEGER NOT NULL,
+			total_bytes INTEGER NOT NULL,
+			used_bytes INTEGER NOT NULL,
+			free_bytes INTEGER NOT NULL,
+			used_pct REAL NOT NULL,
+			billing_direction TEXT NOT NULL,
+			cycle_start_at INTEGER,
+			cycle_end_at INTEGER,
+			cycle_key TEXT NOT NULL DEFAULT '',
+			FOREIGN KEY (server_id) REFERENCES servers(id) ON DELETE CASCADE
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_agent_traffic_snapshots_server_ts ON agent_traffic_snapshots(server_id, ts);`,
 	}
 
 	tx, err := sqlDB.Begin()

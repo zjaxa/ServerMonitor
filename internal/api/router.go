@@ -118,6 +118,8 @@ func NewRouter(deps Dependencies) http.Handler {
 	mux.Handle("POST /api/servers/{id}/rotate-token", protect(s.handleRotateServerToken))
 	mux.Handle("GET /api/servers/{id}/install-script", protect(s.handleGetInstallScript))
 	mux.Handle("GET /api/servers/{id}/metrics", protect(s.handleGetServerMetrics))
+	mux.Handle("GET /api/servers/{id}/local-quota", protect(s.handleGetLocalQuota))
+	mux.Handle("PUT /api/servers/{id}/local-quota", protect(s.handleUpsertLocalQuota))
 
 	// Auth-protected provider account & binding endpoints.
 	mux.Handle("GET /api/providers/accounts", protect(s.handleListProviderAccounts))

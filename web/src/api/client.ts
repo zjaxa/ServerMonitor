@@ -8,12 +8,15 @@ import type {
   DiscoveredResource,
   InstallScriptResponse,
   LiveUpdate,
+  LocalBillingDirection,
+  LocalTrafficQuota,
   NotificationChannel,
   ProviderAccount,
   ProviderBinding,
   ServerMetricsResponse,
   ServerSummary,
   SystemSettings,
+  TrafficQuotaSnapshot,
 } from '../types/models';
 
 export class ApiError extends Error {
@@ -189,6 +192,26 @@ export const api = {
         provider_bandwidth: Array.isArray(res.provider_bandwidth) ? res.provider_bandwidth : [],
       };
     },
+    getLocalQuota: (id: number) =>
+      request<LocalTrafficQuota>(`/api/servers/${id}/local-quota`),
+    updateLocalQuota: (
+      id: number,
+      payload: {
+        enabled: boolean;
+        monthly_limit_bytes: number;
+        billing_direction: LocalBillingDirection;
+        reset_day: number;
+        baseline_used_bytes: number;
+        reset_accumulated: boolean;
+      }
+    ) =>
+      request<{ local_quota: LocalTrafficQuota; effective_quota: TrafficQuotaSnapshot | null }>(
+        `/api/servers/${id}/local-quota`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        }
+      ),
   },
 
   providers: {

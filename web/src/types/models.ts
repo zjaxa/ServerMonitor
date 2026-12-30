@@ -40,7 +40,31 @@ export interface AgentMetricPoint {
   tx_bps_max?: number;
 }
 
-export type BillingDirection = 'both' | 'outbound' | 'outbound_estimated';
+export type BillingDirection =
+  | 'both'
+  | 'outbound'
+  | 'outbound_estimated'
+  | 'local_both'
+  | 'local_outbound'
+  | 'local_inbound';
+
+export type LocalBillingDirection = 'both' | 'outbound' | 'inbound';
+
+export interface LocalTrafficQuota {
+  server_id: number;
+  enabled: boolean;
+  monthly_limit_bytes: number;
+  billing_direction: LocalBillingDirection;
+  reset_day: number;
+  baseline_used_bytes: number;
+  baseline_cycle_key?: string;
+  cycle_key?: string;
+  cycle_start_at?: number;
+  cycle_end_at?: number;
+  accumulated_bytes?: number;
+  last_sample_ts?: number;
+  updated_at?: number;
+}
 
 export interface TrafficQuotaSnapshot {
   id?: number;
@@ -121,6 +145,7 @@ export interface ServerSummary {
   meta?: ServerMeta | null;
   latest_metric?: AgentMetricPoint | null;
   latest_quota?: TrafficQuotaSnapshot | null;
+  local_quota?: LocalTrafficQuota | null;
   bindings?: ProviderBinding[];
   active_alerts?: number;
   created_at?: number;

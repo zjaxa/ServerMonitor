@@ -95,6 +95,10 @@ export function getQuotaToneClasses(tone: QuotaTone): {
   }
 }
 
+export function isLocalQuotaDirection(direction?: BillingDirection | string): boolean {
+  return typeof direction === 'string' && direction.startsWith('local_');
+}
+
 export function getBillingDirectionInfo(direction?: BillingDirection | string): {
   label: string;
   shortLabel: string;
@@ -118,6 +122,24 @@ export function getBillingDirectionInfo(direction?: BillingDirection | string): 
         label: '出流量估算 (自定义月预算)',
         shortLabel: '预算估算',
         description: '基于云监控出站带宽积分估算当月流量，对照自定义月预算告警',
+      };
+    case 'local_both':
+      return {
+        label: '本机网卡双向 (RX+TX)',
+        shortLabel: '本机双向',
+        description: '由本机 Agent 实时网卡双向速率累计（官方接口可用时将自动优先切换为官方统计）',
+      };
+    case 'local_outbound':
+      return {
+        label: '本机网卡出流量 (TX)',
+        shortLabel: '本机出流',
+        description: '由本机 Agent 实时网卡出站速率累计（官方接口可用时将自动优先切换为官方统计）',
+      };
+    case 'local_inbound':
+      return {
+        label: '本机网卡入流量 (RX)',
+        shortLabel: '本机入流',
+        description: '由本机 Agent 实时网卡入站速率累计（官方接口可用时将自动优先切换为官方统计）',
       };
     default:
       return {

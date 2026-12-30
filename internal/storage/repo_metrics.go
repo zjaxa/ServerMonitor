@@ -323,6 +323,7 @@ func (d *DB) RunRollupAndRetention(ctx context.Context, now time.Time) error {
 		{`DELETE FROM agent_metrics_rollup WHERE granularity = '5m' AND ts < ?`, []any{cutoff30d}},
 		{`DELETE FROM agent_metrics_rollup WHERE granularity = '1h' AND ts < ?`, []any{cutoff365d}},
 		{`DELETE FROM provider_traffic_snapshots WHERE ts < ?`, []any{cutoff365d}},
+		{`DELETE FROM agent_traffic_snapshots WHERE ts < ?`, []any{cutoff365d}},
 		{`DELETE FROM provider_bandwidth_points WHERE ts < ?`, []any{cutoff365d}},
 	}
 	for _, p := range pruneStmts {

@@ -902,3 +902,91 @@ func TestAlertRulesEventsAndSPAFallback(t *testing.T) {
 		t.Fatalf("unknown API GET /api/does-not-exist = %d, want 404", api404.Code)
 	}
 }
+
+func TestLocalTrafficQuota_EndToEndFallbackAndOfficialPrecedence(t *testing.T) {
+	env := newTestEnv(t, nil, nil)
+	cookie := env.setupAndLogin(t)
+
+	srvRec := env.doJSON(t, http.MethodPost, "/api/servers", map[string]any{
+		"name":       "ddrn0",
+		"group_tag":  "RackNerd",
+		"display_ip": "192.3.81.206",
+	}, cookie)
+	if srvRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/servers = %d: %s", srvRec.Code, srvRec.Body.String())
+	}
+	var created struct {
+		Server struct {
+			ID int64 `json:"id"`
+		} `json:"server"`
+		AgentToken string `json:"agent_token"`
+	}
+	if err := json.Unmarshal(srvRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created server: %v", err)
+	}
+
+	// Enable local NIC monthly quota (2000 GiB limit, 1690 GiB starting baseline).
+	const gib = int64(1024 * 1024 * 1024)
+	putRec := env.doJSON(t, http.MethodPut, fmt.Sprintf("/api/servers/%d/local-quota", created.Server.ID), map[string]any{
+		"enabled":             true,
+		"monthly_limit_bytes": 2000 * gib,
+		"billing_direction":   "both",
+		"reset_day":           1,
+		"baseline_used_bytes": 1690 * gib,
+		"reset_accumulated":   true,
+	}, cookie)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT local-quota = %d: %s", putRec.Code, putRec.Body.String())
+	}
+
+	// Push an agent sample 10s later -> should accumulate into local quota.
+	now := time.Now().UTC().Unix()
+	pushReq := httptest.NewRequest(http.MethodPost, "/api/agent/push", strings.NewReader(fmt.Sprintf(
+		`{"ts":%d,"cpu_pct":12,"mem_used_bytes":500,"mem_total_bytes":1000,"disk_used_bytes":200,"disk_total_bytes":1000,"rx_bps":8000000,"tx_bps":8000000}`,
+		now+10,
+	)))
+	pushReq.Header.Set("Authorization", "Bearer "+created.AgentToken)
+	pushReq.Header.Set("Content-Type", "application/json")
+	pushRec := httptest.NewRecorder()
+	env.router.ServeHTTP(pushRec, pushReq)
+	if pushRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/agent/push = %d: %s", pushRec.Code, pushRec.Body.String())
+	}
+
+	// GET server returns effective local_both quota + local_quota config.
+	getRec := env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/servers/%d", created.Server.ID), nil, cookie)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET server = %d: %s", getRec.Code, getRec.Body.String())
+	}
+	var srvDetail struct {
+		LatestQuota *storage.TrafficSnapshot    `json:"latest_quota"`
+		LocalQuota  *storage.ServerTrafficQuota `json:"local_quota"`
+	}
+	if err := json.Unmarshal(getRec.Body.Bytes(), &srvDetail); err != nil {
+		t.Fatalf("decode server detail: %v", err)
+	}
+	if srvDetail.LatestQuota == nil || srvDetail.LatestQuota.BillingDirection != "local_both" {
+		t.Fatalf("expected local_both effective quota, got %+v", srvDetail.LatestQuota)
+	}
+	if srvDetail.LatestQuota.UsedBytes < 1690*gib+20_000_000 {
+		t.Fatalf("expected accumulated bytes >= baseline+20MB, got %d", srvDetail.LatestQuota.UsedBytes)
+	}
+	if srvDetail.LocalQuota == nil || !srvDetail.LocalQuota.Enabled {
+		t.Fatalf("expected local_quota.enabled=true, got %+v", srvDetail.LocalQuota)
+	}
+
+	// Metrics endpoint returns local quota snapshots for Bandwidth Graph.
+	mRec := env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/servers/%d/metrics?from=%d&to=%d", created.Server.ID, now-3600, now+60), nil, cookie)
+	if mRec.Code != http.StatusOK {
+		t.Fatalf("GET metrics = %d: %s", mRec.Code, mRec.Body.String())
+	}
+	var mBody struct {
+		QuotaSnapshots []storage.TrafficSnapshot `json:"quota_snapshots"`
+	}
+	if err := json.Unmarshal(mRec.Body.Bytes(), &mBody); err != nil {
+		t.Fatalf("decode metrics: %v", err)
+	}
+	if len(mBody.QuotaSnapshots) == 0 || mBody.QuotaSnapshots[0].BillingDirection != "local_both" {
+		t.Fatalf("expected local_both quota_snapshots, got %+v", mBody.QuotaSnapshots)
+	}
+}

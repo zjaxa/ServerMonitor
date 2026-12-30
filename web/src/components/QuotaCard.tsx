@@ -10,18 +10,21 @@ import {
   getQuotaTone,
   getQuotaToneClasses,
   getResourceTypeLabel,
+  isLocalQuotaDirection,
 } from '../utils/format';
 
 interface QuotaCardProps {
   quota?: TrafficQuotaSnapshot | null;
   binding?: ProviderBinding | null;
   timezone?: string;
+  onConfigureLocalQuota?: () => void;
 }
 
 export function QuotaCard({
   quota,
   binding,
   timezone = DEFAULT_TIMEZONE,
+  onConfigureLocalQuota,
 }: QuotaCardProps) {
   const isCVMWithoutPackage =
     binding?.resource_type === 'tc_cvm' && (!quota || quota.total_bytes <= 0);
@@ -78,18 +81,30 @@ export function QuotaCard({
   if (!quota) {
     return (
       <div className="rounded-xl border border-dashed border-slate-300 bg-white/70 p-5 dark:border-slate-700 dark:bg-slate-900/50">
-        <div className="flex items-start gap-3">
-          <Info className="mt-0.5 h-5 w-5 shrink-0 text-slate-400" />
-          <div>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              尚未同步运营商官方流量配额
-            </h2>
-            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              {binding
-                ? '已绑定运营商实例，请点击右上角「立即同步」获取最新官方流量快照。'
-                : '当前服务器处于仅主机监控模式（未绑定 RackNerd 或腾讯云资源），可在「运营商账号」页面关联对应实例。'}
-            </p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <Info className="mt-0.5 h-5 w-5 shrink-0 text-slate-400" />
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                尚未同步运营商官方流量配额
+              </h2>
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                {binding
+                  ? '已绑定运营商实例，可点击右上角「立即同步」，或开启「本机网卡月流量统计」作为备用。'
+                  : '当前服务器处于仅主机监控模式，可在「运营商账号」关联对应实例，或开启「本机网卡月流量统计」。'}
+              </p>
+            </div>
           </div>
+          {onConfigureLocalQuota ? (
+            <button
+              type="button"
+              onClick={onConfigureLocalQuota}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-teal-300 bg-teal-50 px-3 py-1.5 text-xs font-medium text-teal-800 hover:bg-teal-100 dark:border-teal-500/40 dark:bg-teal-500/15 dark:text-teal-200 dark:hover:bg-teal-500/25"
+            >
+              <Gauge className="h-3.5 w-3.5" />
+              <span>配置本机月流量统计</span>
+            </button>
+          ) : null}
         </div>
         {binding?.last_sync_status === 'error' && binding.last_sync_error ? (
           <SyncErrorBanner error={binding.last_sync_error} />
@@ -103,6 +118,7 @@ export function QuotaCard({
   const tone = getQuotaTone(pct);
   const toneClasses = getQuotaToneClasses(tone);
   const directionInfo = getBillingDirectionInfo(quota.billing_direction);
+  const isLocal = isLocalQuotaDirection(quota.billing_direction);
   const resetHint = formatCycleResetHint(quota, timezone);
   const freeBytes =
     quota.free_bytes >= 0
@@ -117,17 +133,21 @@ export function QuotaCard({
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              运营商官方流量配额
+              {isLocal ? '本机网卡月流量统计' : '运营商官方流量配额'}
             </h2>
             <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700 ring-1 ring-inset ring-slate-500/20 dark:bg-slate-800 dark:text-slate-300 dark:ring-slate-600/40">
-              {quota.billing_direction === 'both' ? (
+              {quota.billing_direction === 'both' || quota.billing_direction === 'local_both' ? (
                 <ArrowDownUp className="h-3 w-3" />
               ) : (
                 <ArrowUpRight className="h-3 w-3" />
               )}
               {directionInfo.label}
             </span>
-            {binding ? (
+            {isLocal ? (
+              <span className="inline-flex items-center rounded-full bg-teal-50 px-2.5 py-0.5 text-xs font-medium text-teal-700 ring-1 ring-inset ring-teal-600/20 dark:bg-teal-500/15 dark:text-teal-300 dark:ring-teal-400/30">
+                本机 Agent 统计
+              </span>
+            ) : binding ? (
               <span className="inline-flex items-center rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-medium text-indigo-700 ring-1 ring-inset ring-indigo-600/20 dark:bg-indigo-500/15 dark:text-indigo-300 dark:ring-indigo-400/30">
                 {getResourceTypeLabel(binding.resource_type)}
               </span>
@@ -241,11 +261,13 @@ export function CompactQuotaBar({
       <div className="flex items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
           <span className="font-medium">
-            {quota.billing_direction === 'outbound'
-              ? '月流量包'
-              : quota.billing_direction === 'outbound_estimated'
-                ? '月预算估算'
-                : '官方流量'}
+            {isLocalQuotaDirection(quota.billing_direction)
+              ? '本机流量'
+              : quota.billing_direction === 'outbound'
+                ? '月流量包'
+                : quota.billing_direction === 'outbound_estimated'
+                  ? '月预算估算'
+                  : '官方流量'}
           </span>
           <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
             {dirInfo.shortLabel}

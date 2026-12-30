@@ -64,6 +64,8 @@ func TestOpen_CreatesAll13TablesInWALMode(t *testing.T) {
 		"alert_events",
 		"notification_channels",
 		"system_settings",
+		"server_traffic_quotas",
+		"agent_traffic_snapshots",
 	}
 
 	rows, err := db.SQL().Query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")

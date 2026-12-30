@@ -62,8 +62,9 @@ type LiveUpdate struct {
 	ServerID        int64               `json:"server_id"`
 	AgentStatus     string              `json:"agent_status"`
 	LastHeartbeatAt int64               `json:"last_heartbeat_at"`
-	Metric          storage.AgentMetric `json:"metric"`
-	Meta            *HostMeta           `json:"meta,omitempty"`
+	Metric          storage.AgentMetric      `json:"metric"`
+	Meta            *HostMeta                `json:"meta,omitempty"`
+	Quota           *storage.TrafficSnapshot `json:"quota,omitempty"`
 }
 
 // HashToken computes the lowercase SHA-256 hex digest stored in
@@ -367,6 +368,9 @@ func (h *Hub) ingestPayloads(ctx context.Context, serverID int64, payloads []Met
 		if err := h.db.InsertAgentMetric(ctx, &metric); err != nil {
 			return fmt.Errorf("insert raw metric: %w", err)
 		}
+		if err := h.db.RecordAgentTrafficSample(ctx, serverID, metric.TS, metric.RxBps, metric.TxBps); err != nil {
+			h.logf("ingest: local traffic quota update failed for server %d: %v", serverID, err)
+		}
 
 		var metaCopy *HostMeta
 		if payloads[i].Meta != nil {
@@ -390,6 +394,12 @@ func (h *Hub) ingestPayloads(ctx context.Context, serverID int64, payloads []Met
 
 	if err := h.db.UpdateServerHeartbeat(ctx, serverID, "online", nowUnix, latestMetaJSON); err != nil {
 		return fmt.Errorf("update server heartbeat: %w", err)
+	}
+
+	if len(updates) > 0 {
+		if q, err := h.db.GetEffectiveLatestTrafficSnapshot(ctx, serverID); err == nil {
+			updates[len(updates)-1].Quota = q
+		}
 	}
 
 	for _, u := range updates {

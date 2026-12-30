@@ -423,4 +423,34 @@ func TestValidateCredentials_DefaultURLAndCustomURL(t *testing.T) {
 			t.Fatalf("expected error for missing key")
 		}
 	})
+
+	t.Run("reports clear error on Cloudflare challenge HTTP 403", func(t *testing.T) {
+		client := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				hdr := make(http.Header)
+				hdr.Set("Server", "cloudflare")
+				hdr.Set("Cf-Mitigated", "challenge")
+				return &http.Response{
+					StatusCode: http.StatusForbidden,
+					Header:     hdr,
+					Body:       io.NopCloser(strings.NewReader(`<!DOCTYPE html><html><head><title>Just a moment...</title></head></html>`)),
+				}, nil
+			}),
+		}
+		adapter := racknerd.NewAdapter(client)
+		err := adapter.ValidateCredentials(
+			context.Background(),
+			provider.RawCredentials{"key": "k-secret", "hash": "h-secret"},
+			provider.AccountConfig{PanelURL: "https://ctrl.racknerd.com"},
+		)
+		if err == nil {
+			t.Fatalf("expected error on Cloudflare 403")
+		}
+		if !strings.Contains(err.Error(), "Cloudflare anti-bot challenge") {
+			t.Fatalf("error = %q, want mention of Cloudflare anti-bot challenge", err.Error())
+		}
+		if strings.Contains(err.Error(), "k-secret") || strings.Contains(err.Error(), "h-secret") {
+			t.Fatalf("error leaked credentials: %q", err.Error())
+		}
+	})
 }

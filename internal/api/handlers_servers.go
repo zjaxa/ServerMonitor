@@ -42,9 +42,10 @@ type serverResponse struct {
 	AgentStatus     string                   `json:"agent_status"`
 	LastHeartbeatAt *int64                   `json:"last_heartbeat_at"`
 	Meta            json.RawMessage          `json:"meta"`
-	LatestMetric    *storage.AgentMetric     `json:"latest_metric"`
-	LatestQuota     *storage.TrafficSnapshot `json:"latest_quota"`
-	Bindings        []bindingResponse        `json:"bindings"`
+	LatestMetric    *storage.AgentMetric        `json:"latest_metric"`
+	LatestQuota     *storage.TrafficSnapshot    `json:"latest_quota"`
+	LocalQuota      *storage.ServerTrafficQuota `json:"local_quota"`
+	Bindings        []bindingResponse           `json:"bindings"`
 	ActiveAlerts    int                      `json:"active_alerts"`
 	CreatedAt       int64                    `json:"created_at"`
 	UpdatedAt       int64                    `json:"updated_at"`
@@ -425,7 +426,7 @@ func (s *apiServer) handleGetServerMetrics(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	quotaSnapshots, err := s.db.ListTrafficSnapshots(r.Context(), id, from, to)
+	quotaSnapshots, err := s.db.ListEffectiveTrafficSnapshots(r.Context(), id, from, to)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to query traffic snapshots")
 		return
@@ -447,6 +448,110 @@ func (s *apiServer) handleGetServerMetrics(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+type localQuotaUpdatePayload struct {
+	Enabled           bool   `json:"enabled"`
+	MonthlyLimitBytes int64  `json:"monthly_limit_bytes"`
+	BillingDirection  string `json:"billing_direction"`
+	ResetDay          int    `json:"reset_day"`
+	BaselineUsedBytes int64  `json:"baseline_used_bytes"`
+	ResetAccumulated  bool   `json:"reset_accumulated"`
+}
+
+func (s *apiServer) handleGetLocalQuota(w http.ResponseWriter, r *http.Request) {
+	id, err := parsePathID(r, "id")
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if _, err := s.db.GetServer(r.Context(), id); err != nil {
+		if isNotFound(err) {
+			writeJSONError(w, http.StatusNotFound, "server not found")
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "failed to load server")
+		return
+	}
+	q, err := s.db.GetLocalTrafficQuota(r.Context(), id)
+	if err != nil {
+		if isNotFound(err) {
+			writeJSON(w, http.StatusOK, &storage.ServerTrafficQuota{
+				ServerID:         id,
+				Enabled:          false,
+				BillingDirection: "both",
+				ResetDay:         1,
+			})
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "failed to load local traffic quota")
+		return
+	}
+	writeJSON(w, http.StatusOK, q)
+}
+
+func (s *apiServer) handleUpsertLocalQuota(w http.ResponseWriter, r *http.Request) {
+	id, err := parsePathID(r, "id")
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if _, err := s.db.GetServer(r.Context(), id); err != nil {
+		if isNotFound(err) {
+			writeJSONError(w, http.StatusNotFound, "server not found")
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "failed to load server")
+		return
+	}
+
+	var req localQuotaUpdatePayload
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.MonthlyLimitBytes < 0 || req.BaselineUsedBytes < 0 {
+		writeJSONError(w, http.StatusBadRequest, "monthly_limit_bytes and baseline_used_bytes must be >= 0")
+		return
+	}
+	if req.Enabled && req.MonthlyLimitBytes <= 0 {
+		writeJSONError(w, http.StatusBadRequest, "monthly_limit_bytes must be > 0 when enabled")
+		return
+	}
+	if req.ResetDay == 0 {
+		req.ResetDay = 1
+	}
+	if req.ResetDay < 1 || req.ResetDay > 31 {
+		writeJSONError(w, http.StatusBadRequest, "reset_day must be between 1 and 31")
+		return
+	}
+
+	saved, err := s.db.UpsertLocalTrafficQuota(r.Context(), &storage.ServerTrafficQuota{
+		ServerID:          id,
+		Enabled:           req.Enabled,
+		MonthlyLimitBytes: req.MonthlyLimitBytes,
+		BillingDirection:  req.BillingDirection,
+		ResetDay:          req.ResetDay,
+		BaselineUsedBytes: req.BaselineUsedBytes,
+	}, req.ResetAccumulated, time.Now().UTC())
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to save local traffic quota")
+		return
+	}
+
+	if s.alertEngine != nil {
+		_ = s.alertEngine.EvaluateServer(r.Context(), id, time.Now().UTC())
+	}
+
+	var effective *storage.TrafficSnapshot
+	if snap, err := s.db.GetEffectiveLatestTrafficSnapshot(r.Context(), id); err == nil {
+		effective = snap
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"local_quota":     saved,
+		"effective_quota": effective,
+	})
+}
+
 func (s *apiServer) enrichServer(ctx context.Context, srv *storage.Server, acctByID map[int64]storage.ProviderAccount) (serverResponse, error) {
 	var latestMetric *storage.AgentMetric
 	if m, err := s.db.GetLatestAgentMetric(ctx, srv.ID); err == nil {
@@ -454,8 +559,13 @@ func (s *apiServer) enrichServer(ctx context.Context, srv *storage.Server, acctB
 	}
 
 	var latestQuota *storage.TrafficSnapshot
-	if q, err := s.db.GetLatestTrafficSnapshot(ctx, srv.ID); err == nil {
+	if q, err := s.db.GetEffectiveLatestTrafficSnapshot(ctx, srv.ID); err == nil {
 		latestQuota = q
+	}
+
+	var localQuota *storage.ServerTrafficQuota
+	if lq, err := s.db.GetLocalTrafficQuota(ctx, srv.ID); err == nil {
+		localQuota = lq
 	}
 
 	bindings, err := s.db.ListBindingsByServer(ctx, srv.ID)
@@ -493,6 +603,7 @@ func (s *apiServer) enrichServer(ctx context.Context, srv *storage.Server, acctB
 		Meta:            metaRaw,
 		LatestMetric:    latestMetric,
 		LatestQuota:     latestQuota,
+		LocalQuota:      localQuota,
 		Bindings:        enrichedBindings,
 		ActiveAlerts:    activeAlerts,
 		CreatedAt:       srv.CreatedAt,

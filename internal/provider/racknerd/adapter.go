@@ -167,6 +167,9 @@ func (a *Adapter) fetchInfo(ctx context.Context, key, hash, panelURL string) (*s
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusForbidden && isCloudflareChallenge(resp.Header, body) {
+			return nil, errors.New("racknerd: blocked by Cloudflare anti-bot challenge (HTTP 403) — contact RackNerd support to allow this server IP on /api/client/command.php, or enable Local NIC Monthly Traffic Quota on the server")
+		}
 		return nil, fmt.Errorf("racknerd: panel returned HTTP %d", resp.StatusCode)
 	}
 
@@ -302,6 +305,15 @@ func buildEndpointURL(panelURL string) (string, error) {
 		u.Path = trimmedPath + commandPath
 	}
 	return u.String(), nil
+}
+
+func isCloudflareChallenge(h http.Header, body []byte) bool {
+	if strings.EqualFold(strings.TrimSpace(h.Get("Cf-Mitigated")), "challenge") {
+		return true
+	}
+	lower := strings.ToLower(string(body))
+	return strings.Contains(lower, "challenges.cloudflare.com") ||
+		(strings.Contains(lower, "just a moment") && strings.Contains(strings.ToLower(h.Get("Server")), "cloudflare"))
 }
 
 func sanitizeSecrets(msg string, secrets ...string) string {

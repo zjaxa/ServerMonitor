@@ -431,6 +431,8 @@ func (e *Engine) evalTrafficQuota(
 	quotaDesc := fmt.Sprintf("%.1f%% (%s / %s)", usedPct, formatBytes(snap.UsedBytes), formatBytes(snap.TotalBytes))
 	if snap.BillingDirection == "outbound_estimated" {
 		quotaDesc += " [估算]"
+	} else if strings.HasPrefix(snap.BillingDirection, "local_") {
+		quotaDesc += " [本机网卡统计]"
 	}
 
 	msg := notify.AlertMessage{
@@ -795,25 +797,14 @@ func describeBandwidthThreshold(
 }
 
 func (e *Engine) latestTrafficSnapshotAt(ctx context.Context, serverID, nowUnix int64) (*storage.TrafficSnapshot, error) {
-	latest, err := e.db.GetLatestTrafficSnapshot(ctx, serverID)
+	snap, err := e.db.GetEffectiveLatestTrafficSnapshotAt(ctx, serverID, nowUnix)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	if latest.TS <= nowUnix {
-		return latest, nil
-	}
-	snaps, err := e.db.ListTrafficSnapshots(ctx, serverID, 0, nowUnix)
-	if err != nil {
-		return nil, err
-	}
-	if len(snaps) == 0 {
-		return nil, nil
-	}
-	s := snaps[len(snaps)-1]
-	return &s, nil
+	return snap, nil
 }
 
 func directionLabel(dir string) string {

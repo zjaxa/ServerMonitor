@@ -161,4 +161,27 @@ describe('QuotaCard', () => {
     expect(screen.getByText(/已保留上次有效快照/)).toBeInTheDocument();
     expect(screen.getByText(/HTTP 502 Bad Gateway/)).toBeInTheDocument();
   });
+
+  it('clearly distinguishes local NIC agent quota from official provider quota', () => {
+    render(
+      <QuotaCard
+        quota={{
+          ts: rackNerdQuota85.ts,
+          total_bytes: 2000 * 1024 * 1024 * 1024,
+          used_bytes: 1690 * 1024 * 1024 * 1024,
+          free_bytes: 310 * 1024 * 1024 * 1024,
+          used_pct: 84.5,
+          billing_direction: 'local_both',
+          cycle_end_at: rackNerdQuota85.ts + 10 * 86400,
+          cycle_key: 'local-2026-12-01',
+        }}
+        timezone="Asia/Shanghai"
+      />
+    );
+
+    expect(screen.getByText('本机网卡月流量统计')).toBeInTheDocument();
+    expect(screen.getByText('本机 Agent 统计')).toBeInTheDocument();
+    expect(screen.getByText('本机网卡双向 (RX+TX)')).toBeInTheDocument();
+    expect(screen.queryByText('运营商官方流量配额')).not.toBeInTheDocument();
+  });
 });

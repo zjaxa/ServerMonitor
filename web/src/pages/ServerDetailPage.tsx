@@ -5,6 +5,7 @@ import {
   Bell,
   Clock,
   Cpu,
+  Gauge,
   HardDrive,
   Pencil,
   Plus,
@@ -13,6 +14,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api, liveStream } from '../api/client';
+import { LocalQuotaModal } from '../components/LocalQuotaModal';
 import { MetricCharts } from '../components/MetricCharts';
 import { QuotaCard } from '../components/QuotaCard';
 import { formatRuleParamsSummary, RuleEditorModal } from '../components/RuleEditorModal';
@@ -75,6 +77,7 @@ export function ServerDetailPage() {
 
   const [installOpen, setInstallOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
+  const [localQuotaOpen, setLocalQuotaOpen] = useState(false);
 
   // Server alerts tab data
   const [rules, setRules] = useState<AlertRule[]>([]);
@@ -289,6 +292,14 @@ export function ServerDetailPage() {
             </button>
             <button
               type="button"
+              onClick={() => setLocalQuotaOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50/70 px-3 py-1.5 text-xs font-medium text-teal-800 hover:bg-teal-100 dark:border-teal-500/40 dark:bg-teal-500/15 dark:text-teal-200 dark:hover:bg-teal-500/25"
+            >
+              <Gauge className="h-3.5 w-3.5" />
+              <span>本机流量配额</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setInstallOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
             >
@@ -371,6 +382,7 @@ export function ServerDetailPage() {
         quota={server.latest_quota}
         binding={primaryBinding}
         timezone={settings.timezone}
+        onConfigureLocalQuota={() => setLocalQuotaOpen(true)}
       />
 
       {/* Tabs: Monitoring Charts vs Server Alert Rules & History */}
@@ -636,6 +648,17 @@ export function ServerDetailPage() {
           </section>
         </div>
       )}
+
+      <LocalQuotaModal
+        open={localQuotaOpen}
+        server={server}
+        onClose={() => setLocalQuotaOpen(false)}
+        onSaved={() => {
+          setLocalQuotaOpen(false);
+          setNotice('已保存本机网卡月流量配额配置。');
+          void Promise.all([loadServer(), loadMetrics()]);
+        }}
+      />
 
       <InstallScriptModal
         open={installOpen}

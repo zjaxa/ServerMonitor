@@ -85,7 +85,7 @@ type AgentRollup struct {
 	TxBpsMax    int64   `json:"tx_bps_max"`
 }
 
-// TrafficSnapshot represents an official provider traffic quota reading (or CVM estimate).
+// TrafficSnapshot represents an official provider traffic quota reading (or CVM/local NIC estimate).
 type TrafficSnapshot struct {
 	ID               int64   `json:"id"`
 	ServerID         int64   `json:"server_id"`
@@ -99,6 +99,24 @@ type TrafficSnapshot struct {
 	CycleStartAt     *int64  `json:"cycle_start_at"`
 	CycleEndAt       *int64  `json:"cycle_end_at"`
 	CycleKey         string  `json:"cycle_key"`
+}
+
+// ServerTrafficQuota stores optional Agent-based local NIC monthly traffic quota configuration and live accumulator state.
+type ServerTrafficQuota struct {
+	ServerID          int64  `json:"server_id"`
+	Enabled           bool   `json:"enabled"`
+	MonthlyLimitBytes int64  `json:"monthly_limit_bytes"`
+	BillingDirection  string `json:"billing_direction"` // "both" | "outbound" | "inbound"
+	ResetDay          int    `json:"reset_day"`         // 1..31 (clamped to month length)
+	BaselineUsedBytes int64  `json:"baseline_used_bytes"`
+	BaselineCycleKey  string `json:"baseline_cycle_key"`
+	CycleKey          string `json:"cycle_key"`
+	CycleStartAt      int64  `json:"cycle_start_at"`
+	CycleEndAt        int64  `json:"cycle_end_at"`
+	AccumulatedBytes  int64  `json:"accumulated_bytes"`
+	LastSampleTS      int64  `json:"last_sample_ts"`
+	LastSnapshotTS    int64  `json:"last_snapshot_ts"`
+	UpdatedAt         int64  `json:"updated_at"`
 }
 
 // BandwidthPoint is a provider cloud-monitor bandwidth sample.
