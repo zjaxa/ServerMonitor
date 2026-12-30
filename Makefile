@@ -39,5 +39,5 @@ clean:
 	rm -rf $(BIN_DIR) web/dist
 	@if [ -d internal/api ]; then \
 		rm -rf $(WEBDIST_DIR) && mkdir -p $(WEBDIST_DIR) && \
-		printf '<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8"><title>ServerMonitor</title></head><body><div id="root">Run make build-ui to build the web UI.</div></body></html>\n' > $(WEBDIST_DIR)/index.html; \
+		printf '<!DOCTYPE html>\n<html lang="zh-CN">\n<head>\n  <meta charset="UTF-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n  <title>ServerMonitor</title>\n</head>\n<body>\n  <div id="root">ServerMonitor UI bundle not built yet. Run <code>make build-ui</code>.</div>\n</body>\n</html>\n' > $(WEBDIST_DIR)/index.html; \
 	fi

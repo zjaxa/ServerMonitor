@@ -51,27 +51,27 @@ type serverResponse struct {
 }
 
 type unifiedMetricPoint struct {
-	TS             int64   `json:"ts"`
-	Granularity    string  `json:"granularity,omitempty"`
-	CPUPct         float64 `json:"cpu_pct"`
-	MemPct         float64 `json:"mem_pct"`
-	DiskPct        float64 `json:"disk_pct"`
-	RxBps          int64   `json:"rx_bps"`
-	TxBps          int64   `json:"tx_bps"`
-	Load1          float64 `json:"load1"`
-	MemUsedBytes   int64   `json:"mem_used_bytes,omitempty"`
-	MemTotalBytes  int64   `json:"mem_total_bytes,omitempty"`
-	DiskUsedBytes  int64   `json:"disk_used_bytes,omitempty"`
-	DiskTotalBytes int64   `json:"disk_total_bytes,omitempty"`
-	UptimeSec      int64   `json:"uptime_sec,omitempty"`
-	CPUAvg         float64 `json:"cpu_avg,omitempty"`
-	CPUMax         float64 `json:"cpu_max,omitempty"`
-	MemPctAvg      float64 `json:"mem_pct_avg,omitempty"`
-	DiskPctAvg     float64 `json:"disk_pct_avg,omitempty"`
-	RxBpsAvg       float64 `json:"rx_bps_avg,omitempty"`
-	RxBpsMax       int64   `json:"rx_bps_max,omitempty"`
-	TxBpsAvg       float64 `json:"tx_bps_avg,omitempty"`
-	TxBpsMax       int64   `json:"tx_bps_max,omitempty"`
+	TS             int64    `json:"ts"`
+	Granularity    string   `json:"granularity,omitempty"`
+	CPUPct         float64  `json:"cpu_pct"`
+	MemPct         float64  `json:"mem_pct"`
+	DiskPct        float64  `json:"disk_pct"`
+	RxBps          int64    `json:"rx_bps"`
+	TxBps          int64    `json:"tx_bps"`
+	Load1          *float64 `json:"load1,omitempty"`
+	MemUsedBytes   int64    `json:"mem_used_bytes,omitempty"`
+	MemTotalBytes  int64    `json:"mem_total_bytes,omitempty"`
+	DiskUsedBytes  int64    `json:"disk_used_bytes,omitempty"`
+	DiskTotalBytes int64    `json:"disk_total_bytes,omitempty"`
+	UptimeSec      int64    `json:"uptime_sec,omitempty"`
+	CPUAvg         float64  `json:"cpu_avg,omitempty"`
+	CPUMax         float64  `json:"cpu_max,omitempty"`
+	MemPctAvg      float64  `json:"mem_pct_avg,omitempty"`
+	DiskPctAvg     float64  `json:"disk_pct_avg,omitempty"`
+	RxBpsAvg       float64  `json:"rx_bps_avg,omitempty"`
+	RxBpsMax       int64    `json:"rx_bps_max,omitempty"`
+	TxBpsAvg       float64  `json:"tx_bps_avg,omitempty"`
+	TxBpsMax       int64    `json:"tx_bps_max,omitempty"`
 }
 
 func (s *apiServer) handleListServers(w http.ResponseWriter, r *http.Request) {
@@ -373,6 +373,7 @@ func (s *apiServer) handleGetServerMetrics(w http.ResponseWriter, r *http.Reques
 			if m.DiskTotalBytes > 0 {
 				diskPct = float64(m.DiskUsedBytes) / float64(m.DiskTotalBytes) * 100
 			}
+			load1 := m.Load1
 			agentMetrics = append(agentMetrics, unifiedMetricPoint{
 				TS:             m.TS,
 				CPUPct:         m.CPUPct,
@@ -380,7 +381,7 @@ func (s *apiServer) handleGetServerMetrics(w http.ResponseWriter, r *http.Reques
 				DiskPct:        diskPct,
 				RxBps:          m.RxBps,
 				TxBps:          m.TxBps,
-				Load1:          m.Load1,
+				Load1:          &load1,
 				MemUsedBytes:   m.MemUsedBytes,
 				MemTotalBytes:  m.MemTotalBytes,
 				DiskUsedBytes:  m.DiskUsedBytes,
@@ -412,7 +413,6 @@ func (s *apiServer) handleGetServerMetrics(w http.ResponseWriter, r *http.Reques
 				DiskPct:     row.DiskPctAvg,
 				RxBps:       int64(row.RxBpsAvg),
 				TxBps:       int64(row.TxBpsAvg),
-				Load1:       0,
 				CPUAvg:      row.CPUAvg,
 				CPUMax:      row.CPUMax,
 				MemPctAvg:   row.MemPctAvg,

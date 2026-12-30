@@ -628,7 +628,7 @@ func TestServerCRUD_MetricsResolutionSwitchingAndInstallScript(t *testing.T) {
 	if rawResp.Resolution != "raw" || len(rawResp.AgentMetrics) != 1 {
 		t.Fatalf("1h query expected resolution=raw and 1 point, got res=%q len=%d", rawResp.Resolution, len(rawResp.AgentMetrics))
 	}
-	if rawResp.AgentMetrics[0]["cpu_pct"] != 23.5 || rawResp.AgentMetrics[0]["mem_pct"] != 40.0 {
+	if rawResp.AgentMetrics[0]["cpu_pct"] != 23.5 || rawResp.AgentMetrics[0]["mem_pct"] != 40.0 || rawResp.AgentMetrics[0]["load1"] != 0.42 {
 		t.Fatalf("unexpected raw metric unified fields: %+v", rawResp.AgentMetrics[0])
 	}
 
@@ -649,6 +649,9 @@ func TestServerCRUD_MetricsResolutionSwitchingAndInstallScript(t *testing.T) {
 	}
 	if rollupResp.AgentMetrics[0]["cpu_pct"] != 18.0 || rollupResp.AgentMetrics[0]["mem_pct_avg"] != 42.5 {
 		t.Fatalf("unexpected 1h rollup fields: %+v", rollupResp.AgentMetrics[0])
+	}
+	if _, hasLoad := rollupResp.AgentMetrics[0]["load1"]; hasLoad {
+		t.Fatalf("expected 1h rollup point to omit load1, got: %+v", rollupResp.AgentMetrics[0])
 	}
 
 	// Verify 24h -> 1m and 7d -> 5m resolution switching too.

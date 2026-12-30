@@ -121,16 +121,14 @@ func (n *EmailNotifier) Send(ctx context.Context, cfgJSON []byte, msg AlertMessa
 		conn, err = dialer.DialContext(ctx, "tcp", addr)
 	}
 	if err != nil {
-		return sanitizeSMTPError("smtp dial failed", err, cfg.Username, cfg.Password)
+		return wrapSMTPError(ctx, "smtp dial failed", err, cfg.Username, cfg.Password)
 	}
 
-	deadline := time.Now().Add(ioTimeout)
-	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
-		deadline = ctxDeadline
-	}
-	_ = conn.SetDeadline(deadline)
+	// Set a safety-net I/O deadline; context cancellation/timeout is enforced
+	// strictly after ctx.Done() closes so ctx.Err() is deterministically non-nil
+	// when the connection unblocks.
+	_ = conn.SetDeadline(time.Now().Add(ioTimeout))
 
-	// Unblock in-flight I/O immediately if ctx is canceled mid-session.
 	done := make(chan struct{})
 	watchDone := make(chan struct{})
 	go func() {
@@ -149,10 +147,7 @@ func (n *EmailNotifier) Send(ctx context.Context, cfgJSON []byte, msg AlertMessa
 	client, err := smtp.NewClient(conn, cfg.Host)
 	if err != nil {
 		_ = conn.Close()
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return sanitizeSMTPError("smtp handshake failed", err, cfg.Username, cfg.Password)
+		return wrapSMTPError(ctx, "smtp handshake failed", err, cfg.Username, cfg.Password)
 	}
 
 	closed := false
@@ -167,10 +162,7 @@ func (n *EmailNotifier) Send(ctx context.Context, cfgJSON []byte, msg AlertMessa
 			return errors.New("smtp server does not advertise STARTTLS")
 		}
 		if err := client.StartTLS(tlsCfg); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return sanitizeSMTPError("smtp STARTTLS failed", err, cfg.Username, cfg.Password)
+			return wrapSMTPError(ctx, "smtp STARTTLS failed", err, cfg.Username, cfg.Password)
 		}
 	}
 
@@ -184,58 +176,37 @@ func (n *EmailNotifier) Send(ctx context.Context, cfgJSON []byte, msg AlertMessa
 			return err
 		}
 		if err := client.Auth(auth); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return sanitizeSMTPError("smtp auth failed", err, cfg.Username, cfg.Password)
+			return wrapSMTPError(ctx, "smtp auth failed", err, cfg.Username, cfg.Password)
 		}
 	}
 
 	if err := client.Mail(cfg.FromAddress); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return sanitizeSMTPError("smtp MAIL FROM failed", err, cfg.Username, cfg.Password)
+		return wrapSMTPError(ctx, "smtp MAIL FROM failed", err, cfg.Username, cfg.Password)
 	}
 
 	for _, rcpt := range cfg.ToAddresses {
 		if err := client.Rcpt(rcpt); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return sanitizeSMTPError("smtp RCPT TO failed", err, cfg.Username, cfg.Password)
+			return wrapSMTPError(ctx, "smtp RCPT TO failed", err, cfg.Username, cfg.Password)
 		}
 	}
 
 	wc, err := client.Data()
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return sanitizeSMTPError("smtp DATA failed", err, cfg.Username, cfg.Password)
+		return wrapSMTPError(ctx, "smtp DATA failed", err, cfg.Username, cfg.Password)
 	}
 	if _, err := wc.Write(rawMessage); err != nil {
 		_ = wc.Close()
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return sanitizeSMTPError("smtp write message failed", err, cfg.Username, cfg.Password)
+		return wrapSMTPError(ctx, "smtp write message failed", err, cfg.Username, cfg.Password)
 	}
 	if err := wc.Close(); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return sanitizeSMTPError("smtp finish DATA failed", err, cfg.Username, cfg.Password)
+		return wrapSMTPError(ctx, "smtp finish DATA failed", err, cfg.Username, cfg.Password)
 	}
 
 	closed = true
 	if err := client.Quit(); err != nil {
 		_ = client.Close()
 		if !errors.Is(err, io.EOF) {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return sanitizeSMTPError("smtp QUIT failed", err, cfg.Username, cfg.Password)
+			return wrapSMTPError(ctx, "smtp QUIT failed", err, cfg.Username, cfg.Password)
 		}
 	}
 	return nil
@@ -412,6 +383,13 @@ func (a *loginSMTPAuth) Next(fromServer []byte, more bool) ([]byte, error) {
 	default:
 		return nil, errors.New("unexpected SMTP LOGIN challenge")
 	}
+}
+
+func wrapSMTPError(ctx context.Context, prefix string, err error, username, password string) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("%s: %w", prefix, ctxErr)
+	}
+	return sanitizeSMTPError(prefix, err, username, password)
 }
 
 func sanitizeSMTPError(prefix string, err error, username, password string) error {
