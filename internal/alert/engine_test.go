@@ -733,7 +733,7 @@ func TestDefaultGlobalRules_AndNotifyFailureAuditRecording(t *testing.T) {
 	if len(defaults) != 4 {
 		t.Fatalf("DefaultGlobalRules() len = %d, want 4", len(defaults))
 	}
-	seenTypes := map[string]bool{}
+	seenTypes := map[string]string{}
 	for _, r := range defaults {
 		if r.ServerID != nil {
 			t.Errorf("default rule %s must have nil ServerID", r.RuleType)
@@ -741,12 +741,21 @@ func TestDefaultGlobalRules_AndNotifyFailureAuditRecording(t *testing.T) {
 		if !r.Enabled {
 			t.Errorf("default rule %s must be enabled", r.RuleType)
 		}
-		seenTypes[r.RuleType] = true
+		seenTypes[r.RuleType] = r.ParamsJSON
 	}
 	for _, want := range []string{alert.RuleTypeOffline, alert.RuleTypeTrafficQuota, alert.RuleTypeBandwidthSpike, alert.RuleTypeProviderSyncError} {
-		if !seenTypes[want] {
+		if _, ok := seenTypes[want]; !ok {
 			t.Errorf("DefaultGlobalRules missing %q", want)
 		}
+	}
+	if !strings.Contains(seenTypes[alert.RuleTypeTrafficQuota], `[80,90,95]`) {
+		t.Errorf("default traffic_quota params = %s, want numeric [80,90,95] for UI compatibility", seenTypes[alert.RuleTypeTrafficQuota])
+	}
+	if !strings.Contains(seenTypes[alert.RuleTypeBandwidthSpike], `"min_floor_mbps":10`) {
+		t.Errorf("default bandwidth_spike params = %s, want min_floor_mbps:10", seenTypes[alert.RuleTypeBandwidthSpike])
+	}
+	if !strings.Contains(seenTypes[alert.RuleTypeProviderSyncError], `"continuous_error_sec":3600`) {
+		t.Errorf("default provider_sync_error params = %s, want continuous_error_sec:3600", seenTypes[alert.RuleTypeProviderSyncError])
 	}
 
 	// Verify SeedDefaultRules is idempotent.
@@ -807,5 +816,124 @@ func TestDefaultGlobalRules_AndNotifyFailureAuditRecording(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatalf("Engine.Start did not exit promptly after context cancel")
+	}
+}
+
+func TestFrontendJSONParamSchemas_QuotaTiersMinFloorAndContinuousErrorSec(t *testing.T) {
+	ctx := context.Background()
+	h := newTestHarness(t)
+
+	chBytes, _ := json.Marshal([]int64{h.channelID})
+	createRawRule := func(ruleType, rawParams string) {
+		if _, err := h.db.CreateAlertRule(ctx, &storage.AlertRule{
+			ServerID:       nil,
+			RuleType:       ruleType,
+			Enabled:        true,
+			ParamsJSON:     rawParams,
+			ChannelIDsJSON: string(chBytes),
+		}); err != nil {
+			t.Fatalf("CreateAlertRule(%s): %v", ruleType, err)
+		}
+	}
+
+	// 1. Frontend traffic_quota payload: {"tiers":[75,85]} (numeric array)
+	createRawRule(alert.RuleTypeTrafficQuota, `{"tiers":[75,85]}`)
+	// 2. Frontend bandwidth_spike payload: {"min_floor_mbps":20,...}
+	createRawRule(alert.RuleTypeBandwidthSpike, `{
+		"direction":"total",
+		"static_enabled":false,
+		"baseline_enabled":true,
+		"baseline_multiplier":3,
+		"min_floor_mbps":20,
+		"sustained_sec":180,
+		"cooldown_sec":1800,
+		"recovery_sec":120
+	}`)
+	// 3. Frontend provider_sync_error payload: {"continuous_error_sec":1800}
+	createRawRule(alert.RuleTypeProviderSyncError, `{"continuous_error_sec":1800}`)
+
+	base := time.Date(2026, 12, 30, 20, 0, 0, 0, time.UTC)
+	hb := base.Unix()
+	serverID := h.createServer(t, "ui-schema-vps", "tok-ui-schema", "online", &hb)
+	accID, _ := h.db.CreateProviderAccount(ctx, &storage.ProviderAccount{
+		ProviderType:   "racknerd_solusvm",
+		Name:           "RackNerd",
+		CredentialsEnc: "enc",
+		Enabled:        true,
+	})
+	bindID, _ := h.db.CreateProviderBinding(ctx, &storage.ProviderBinding{
+		ServerID:     serverID,
+		AccountID:    accID,
+		ResourceType: "solusvm_vps",
+		ExternalID:   "ui-vps",
+	})
+
+	// Test #1: 76% crosses custom numeric tier 75% (would NOT cross default 80%).
+	_ = h.db.InsertTrafficSnapshot(ctx, &storage.TrafficSnapshot{
+		ServerID:         serverID,
+		BindingID:        bindID,
+		TS:               base.Unix(),
+		TotalBytes:       1000 * 1024 * 1024 * 1024,
+		UsedBytes:        760 * 1024 * 1024 * 1024,
+		FreeBytes:        240 * 1024 * 1024 * 1024,
+		UsedPct:          76.0,
+		BillingDirection: "both",
+		CycleKey:         "rn-ui-1",
+	})
+	if err := h.engine.EvaluateServer(ctx, serverID, base); err != nil {
+		t.Fatalf("EvaluateServer(quota 76%%): %v", err)
+	}
+	if h.notifier.count() != 1 || !strings.Contains(h.notifier.all()[0].Message.Threshold, "75%") {
+		t.Fatalf("expected 75%% quota alert from numeric tiers [75,85], got %+v", h.notifier.all())
+	}
+
+	// Test #2: Seed 24h baseline median 0.5 Mbps; 15 Mbps (>10 default floor, <20 min_floor_mbps) must NOT fire;
+	// 25 Mbps (>=20 min_floor_mbps & >=3x median) sustained 3m MUST fire.
+	for i := 1; i <= 10; i++ {
+		_ = h.db.InsertAgentMetric(ctx, &storage.AgentMetric{
+			ServerID: serverID,
+			TS:       base.Add(-time.Duration(i) * time.Hour).Unix(),
+			RxBps:    250_000,
+			TxBps:    250_000,
+		})
+	}
+	pushBW := func(offset time.Duration, mbps float64) {
+		ts := base.Add(offset)
+		bps := int64(mbps * 1_000_000)
+		_ = h.db.InsertAgentMetric(ctx, &storage.AgentMetric{
+			ServerID: serverID,
+			TS:       ts.Unix(),
+			RxBps:    bps / 2,
+			TxBps:    bps - bps/2,
+		})
+		if err := h.engine.EvaluateServer(ctx, serverID, ts); err != nil {
+			t.Fatalf("EvaluateServer(bw %v): %v", offset, err)
+		}
+	}
+	pushBW(10*time.Second, 15.0)
+	pushBW(190*time.Second, 15.0)
+	if h.notifier.count() != 1 {
+		t.Fatalf("15 Mbps is below min_floor_mbps=20 and must not fire, got total %d alerts", h.notifier.count())
+	}
+	pushBW(300*time.Second, 25.0)
+	pushBW(480*time.Second, 25.0)
+	if h.notifier.count() != 2 || h.notifier.all()[1].Message.RuleType != alert.RuleTypeBandwidthSpike {
+		t.Fatalf("25 Mbps sustained 3m must fire bandwidth_spike with min_floor_mbps=20, got %+v", h.notifier.all())
+	}
+
+	// Test #3: continuous_error_sec=1800 (30m) fires at 35m (would NOT fire under default 3600s).
+	errStart := base.Add(10 * time.Minute)
+	_ = h.db.UpdateBindingSyncStatus(ctx, bindID, errStart.Unix(), "error", "timeout")
+	if err := h.engine.EvaluateServer(ctx, serverID, errStart.Add(20*time.Minute)); err != nil {
+		t.Fatalf("EvaluateServer(sync +20m): %v", err)
+	}
+	if h.notifier.count() != 2 {
+		t.Fatalf("20m failure (<30m continuous_error_sec) must not fire, got %d", h.notifier.count())
+	}
+	if err := h.engine.EvaluateServer(ctx, serverID, errStart.Add(35*time.Minute)); err != nil {
+		t.Fatalf("EvaluateServer(sync +35m): %v", err)
+	}
+	if h.notifier.count() != 3 || h.notifier.all()[2].Message.RuleType != alert.RuleTypeProviderSyncError {
+		t.Fatalf("35m failure (>=30m continuous_error_sec) must fire provider_sync_error, got %+v", h.notifier.all())
 	}
 }

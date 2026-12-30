@@ -44,9 +44,48 @@ type QuotaTier struct {
 }
 
 // TrafficQuotaParams configures multi-tier traffic quota alerting.
+// JSON "tiers" accepts both numeric arrays (e.g. [80, 90, 95] from the Web UI)
+// and QuotaTier object arrays (e.g. [{"percent":80,"severity":"warning"}]).
 type TrafficQuotaParams struct {
 	Tiers      []QuotaTier `json:"tiers,omitempty"`
 	Thresholds []float64   `json:"thresholds,omitempty"`
+}
+
+// UnmarshalJSON supports both numeric tier arrays and QuotaTier object arrays in "tiers".
+func (p *TrafficQuotaParams) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Tiers      json.RawMessage `json:"tiers"`
+		Thresholds []float64       `json:"thresholds"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	p.Thresholds = raw.Thresholds
+	p.Tiers = nil
+
+	trimmed := strings.TrimSpace(string(raw.Tiers))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+
+	var nums []float64
+	if err := json.Unmarshal(raw.Tiers, &nums); err == nil {
+		p.Tiers = make([]QuotaTier, 0, len(nums))
+		for _, n := range nums {
+			p.Tiers = append(p.Tiers, QuotaTier{
+				Percent:  n,
+				Severity: defaultQuotaSeverity(n),
+			})
+		}
+		return nil
+	}
+
+	var objs []QuotaTier
+	if err := json.Unmarshal(raw.Tiers, &objs); err != nil {
+		return err
+	}
+	p.Tiers = objs
+	return nil
 }
 
 // BandwidthSpikeParams configures static and/or 24h-baseline bandwidth spike detection.
@@ -56,7 +95,8 @@ type BandwidthSpikeParams struct {
 	StaticThresholdMbps float64 `json:"static_threshold_mbps"`
 	BaselineEnabled     bool    `json:"baseline_enabled"`
 	BaselineMultiplier  float64 `json:"baseline_multiplier"`
-	BaselineMinMbps     float64 `json:"baseline_min_mbps"`
+	BaselineMinMbps     float64 `json:"baseline_min_mbps,omitempty"`
+	MinFloorMbps        float64 `json:"min_floor_mbps,omitempty"`
 	SustainedSec        int     `json:"sustained_sec"`
 	CooldownSec         int     `json:"cooldown_sec"`
 	RecoverySec         int     `json:"recovery_sec"`
@@ -64,10 +104,12 @@ type BandwidthSpikeParams struct {
 
 // ProviderSyncErrorParams configures continuous provider API sync failure alerting.
 type ProviderSyncErrorParams struct {
-	DurationSec int `json:"duration_sec"`
+	DurationSec        int `json:"duration_sec,omitempty"`
+	ContinuousErrorSec int `json:"continuous_error_sec,omitempty"`
 }
 
-// DefaultGlobalRules returns the 4 default global alert rules per spec §5.5.
+// DefaultGlobalRules returns the 4 default global alert rules per spec §5.5,
+// formatted in the canonical JSON shape consumed by both the engine and Web UI.
 func DefaultGlobalRules() []storage.AlertRule {
 	staticEnabled := true
 	mustJSON := func(v any) string {
@@ -90,16 +132,10 @@ func DefaultGlobalRules() []storage.AlertRule {
 			ChannelIDsJSON: "[]",
 		},
 		{
-			ServerID: nil,
-			RuleType: RuleTypeTrafficQuota,
-			Enabled:  true,
-			ParamsJSON: mustJSON(TrafficQuotaParams{
-				Tiers: []QuotaTier{
-					{Percent: 80, Severity: SeverityWarning},
-					{Percent: 90, Severity: SeverityCritical},
-					{Percent: 95, Severity: SeverityEmergency},
-				},
-			}),
+			ServerID:       nil,
+			RuleType:       RuleTypeTrafficQuota,
+			Enabled:        true,
+			ParamsJSON:     mustJSON(map[string]any{"tiers": []int{80, 90, 95}}),
 			ChannelIDsJSON: "[]",
 		},
 		{
@@ -112,7 +148,7 @@ func DefaultGlobalRules() []storage.AlertRule {
 				StaticThresholdMbps: 50,
 				BaselineEnabled:     false,
 				BaselineMultiplier:  3,
-				BaselineMinMbps:     10,
+				MinFloorMbps:        10,
 				SustainedSec:        180,
 				CooldownSec:         1800,
 				RecoverySec:         120,
@@ -124,7 +160,7 @@ func DefaultGlobalRules() []storage.AlertRule {
 			RuleType: RuleTypeProviderSyncError,
 			Enabled:  true,
 			ParamsJSON: mustJSON(ProviderSyncErrorParams{
-				DurationSec: 3600,
+				ContinuousErrorSec: 3600,
 			}),
 			ChannelIDsJSON: "[]",
 		},
@@ -230,7 +266,6 @@ func parseBandwidthSpikeParams(raw string) BandwidthSpikeParams {
 		StaticThresholdMbps: 50,
 		BaselineEnabled:     false,
 		BaselineMultiplier:  3,
-		BaselineMinMbps:     10,
 		SustainedSec:        180,
 		CooldownSec:         1800,
 		RecoverySec:         120,
@@ -252,8 +287,15 @@ func parseBandwidthSpikeParams(raw string) BandwidthSpikeParams {
 	if p.BaselineMultiplier <= 0 {
 		p.BaselineMultiplier = 3
 	}
-	if p.BaselineMinMbps <= 0 {
+	// Accept both baseline_min_mbps and frontend min_floor_mbps before defaulting to 10 Mbps.
+	switch {
+	case p.BaselineMinMbps > 0 && p.MinFloorMbps <= 0:
+		p.MinFloorMbps = p.BaselineMinMbps
+	case p.MinFloorMbps > 0 && p.BaselineMinMbps <= 0:
+		p.BaselineMinMbps = p.MinFloorMbps
+	case p.BaselineMinMbps <= 0 && p.MinFloorMbps <= 0:
 		p.BaselineMinMbps = 10
+		p.MinFloorMbps = 10
 	}
 	if p.SustainedSec <= 0 {
 		p.SustainedSec = 180
@@ -268,12 +310,19 @@ func parseBandwidthSpikeParams(raw string) BandwidthSpikeParams {
 }
 
 func parseProviderSyncErrorParams(raw string) ProviderSyncErrorParams {
-	p := ProviderSyncErrorParams{DurationSec: 3600}
+	var p ProviderSyncErrorParams
 	if strings.TrimSpace(raw) != "" {
 		_ = json.Unmarshal([]byte(raw), &p)
 	}
-	if p.DurationSec <= 0 {
+	// Accept both duration_sec and frontend continuous_error_sec before defaulting to 3600s.
+	switch {
+	case p.DurationSec > 0 && p.ContinuousErrorSec <= 0:
+		p.ContinuousErrorSec = p.DurationSec
+	case p.ContinuousErrorSec > 0 && p.DurationSec <= 0:
+		p.DurationSec = p.ContinuousErrorSec
+	case p.DurationSec <= 0 && p.ContinuousErrorSec <= 0:
 		p.DurationSec = 3600
+		p.ContinuousErrorSec = 3600
 	}
 	return p
 }
