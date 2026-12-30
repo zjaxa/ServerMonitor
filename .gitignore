@@ -5,8 +5,8 @@ bin/
 *.db
 *.db-wal
 *.db-shm
-server
-agent
+/server
+/agent
 web/node_modules/
 web/dist/
 .DS_Store
