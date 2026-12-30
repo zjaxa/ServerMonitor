@@ -566,3 +566,113 @@ func TestConcurrentWritesAndReads_NoSQLiteBusy(t *testing.T) {
 		t.Fatalf("concurrent DB operation failed: %v", err)
 	}
 }
+
+func TestAlertEvents_MarkReadAndUnreadCountAndLegacyMigration(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "legacy_alerts.db")
+
+	// Simulate an existing database created before alert_events.read_at existed.
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	_, err = rawDB.Exec(`CREATE TABLE alert_events (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		server_id INTEGER,
+		rule_type TEXT NOT NULL,
+		severity TEXT NOT NULL,
+		status TEXT NOT NULL,
+		title TEXT NOT NULL,
+		detail_json TEXT NOT NULL DEFAULT '{}',
+		notify_status TEXT NOT NULL DEFAULT '',
+		notify_error TEXT NOT NULL DEFAULT '',
+		created_at INTEGER NOT NULL
+	);`)
+	if err != nil {
+		t.Fatalf("create legacy table: %v", err)
+	}
+	_ = rawDB.Close()
+
+	// Open runs ensureColumn migration idempotently.
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open migrated db: %v", err)
+	}
+	defer db.Close()
+
+	s1, err := db.CreateServer(ctx, &Server{Name: "srv-1", AgentTokenHash: "h-r1"})
+	if err != nil {
+		t.Fatalf("CreateServer s1: %v", err)
+	}
+	s2, err := db.CreateServer(ctx, &Server{Name: "srv-2", AgentTokenHash: "h-r2"})
+	if err != nil {
+		t.Fatalf("CreateServer s2: %v", err)
+	}
+
+	e1, err := db.InsertAlertEvent(ctx, &AlertEvent{ServerID: &s1, RuleType: "offline", Severity: "critical", Status: "firing", Title: "s1 offline"})
+	if err != nil {
+		t.Fatalf("InsertAlertEvent e1: %v", err)
+	}
+	_, err = db.InsertAlertEvent(ctx, &AlertEvent{ServerID: &s1, RuleType: "traffic_quota", Severity: "warning", Status: "firing", Title: "s1 80%"})
+	if err != nil {
+		t.Fatalf("InsertAlertEvent e2: %v", err)
+	}
+	_, err = db.InsertAlertEvent(ctx, &AlertEvent{ServerID: &s2, RuleType: "offline", Severity: "critical", Status: "firing", Title: "s2 offline"})
+	if err != nil {
+		t.Fatalf("InsertAlertEvent e3: %v", err)
+	}
+
+	totalUnread, err := db.CountUnreadAlertEvents(ctx, nil)
+	if err != nil || totalUnread != 3 {
+		t.Fatalf("CountUnreadAlertEvents(all) = %d, %v; want 3", totalUnread, err)
+	}
+
+	// Mark single event read (idempotent on second call).
+	if err := db.MarkAlertEventRead(ctx, e1, 1700000100); err != nil {
+		t.Fatalf("MarkAlertEventRead: %v", err)
+	}
+	if err := db.MarkAlertEventRead(ctx, e1, 1700000200); err != nil {
+		t.Fatalf("MarkAlertEventRead idempotent: %v", err)
+	}
+	if err := db.MarkAlertEventRead(ctx, 999999, 1700000200); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("MarkAlertEventRead missing = %v, want sql.ErrNoRows", err)
+	}
+
+	s1Unread, err := db.CountUnreadAlertEvents(ctx, &s1)
+	if err != nil || s1Unread != 1 {
+		t.Fatalf("CountUnreadAlertEvents(s1) = %d, %v; want 1", s1Unread, err)
+	}
+
+	// Mark all unread for s1 only.
+	marked, err := db.MarkAllAlertEventsRead(ctx, &s1, 1700000300)
+	if err != nil || marked != 1 {
+		t.Fatalf("MarkAllAlertEventsRead(s1) = %d, %v; want 1", marked, err)
+	}
+	totalUnread, err = db.CountUnreadAlertEvents(ctx, nil)
+	if err != nil || totalUnread != 1 {
+		t.Fatalf("CountUnreadAlertEvents(all after s1) = %d, %v; want 1", totalUnread, err)
+	}
+
+	// Mark all remaining globally.
+	markedAll, err := db.MarkAllAlertEventsRead(ctx, nil, 1700000400)
+	if err != nil || markedAll != 1 {
+		t.Fatalf("MarkAllAlertEventsRead(all) = %d, %v; want 1", markedAll, err)
+	}
+	totalUnread, err = db.CountUnreadAlertEvents(ctx, nil)
+	if err != nil || totalUnread != 0 {
+		t.Fatalf("CountUnreadAlertEvents(all final) = %d, %v; want 0", totalUnread, err)
+	}
+
+	// Verify e1 preserved its original read_at timestamp (COALESCE).
+	events, err := db.ListAlertEvents(ctx, &s1, 10)
+	if err != nil {
+		t.Fatalf("ListAlertEvents: %v", err)
+	}
+	for _, ev := range events {
+		if ev.ID == e1 {
+			if ev.ReadAt == nil || *ev.ReadAt != 1700000100 {
+				t.Fatalf("e1 ReadAt = %v, want 1700000100", ev.ReadAt)
+			}
+		}
+	}
+}

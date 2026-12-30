@@ -211,7 +211,7 @@ func (d *DB) ListAlertEvents(ctx context.Context, serverID *int64, limit int) ([
 	)
 	if serverID != nil {
 		rows, err = d.sql.QueryContext(ctx,
-			`SELECT id, server_id, rule_type, severity, status, title, detail_json, notify_status, notify_error, created_at
+			`SELECT id, server_id, rule_type, severity, status, title, detail_json, notify_status, notify_error, read_at, created_at
 			 FROM alert_events
 			 WHERE server_id = ?
 			 ORDER BY created_at DESC, id DESC
@@ -220,7 +220,7 @@ func (d *DB) ListAlertEvents(ctx context.Context, serverID *int64, limit int) ([
 		)
 	} else {
 		rows, err = d.sql.QueryContext(ctx,
-			`SELECT id, server_id, rule_type, severity, status, title, detail_json, notify_status, notify_error, created_at
+			`SELECT id, server_id, rule_type, severity, status, title, detail_json, notify_status, notify_error, read_at, created_at
 			 FROM alert_events
 			 ORDER BY created_at DESC, id DESC
 			 LIMIT ?`,
@@ -235,22 +235,84 @@ func (d *DB) ListAlertEvents(ctx context.Context, serverID *int64, limit int) ([
 	out := []AlertEvent{}
 	for rows.Next() {
 		var (
-			e     AlertEvent
-			srvID sql.NullInt64
+			e      AlertEvent
+			srvID  sql.NullInt64
+			readAt sql.NullInt64
 		)
 		if err := rows.Scan(
 			&e.ID, &srvID, &e.RuleType, &e.Severity, &e.Status,
-			&e.Title, &e.DetailJSON, &e.NotifyStatus, &e.NotifyError, &e.CreatedAt,
+			&e.Title, &e.DetailJSON, &e.NotifyStatus, &e.NotifyError, &readAt, &e.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
 		e.ServerID = nullInt64Ptr(srvID)
+		e.ReadAt = nullInt64Ptr(readAt)
 		out = append(out, e)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// MarkAlertEventRead marks a single alert event as read (idempotently preserving any existing read_at).
+func (d *DB) MarkAlertEventRead(ctx context.Context, id, readAt int64) error {
+	if readAt <= 0 {
+		readAt = time.Now().UTC().Unix()
+	}
+	res, err := d.sql.ExecContext(ctx,
+		`UPDATE alert_events SET read_at = COALESCE(read_at, ?) WHERE id = ?`,
+		readAt, id,
+	)
+	if err != nil {
+		return err
+	}
+	return ensureRowsAffected(res)
+}
+
+// MarkAllAlertEventsRead marks all unread alert events (optionally scoped to serverID) as read.
+func (d *DB) MarkAllAlertEventsRead(ctx context.Context, serverID *int64, readAt int64) (int64, error) {
+	if readAt <= 0 {
+		readAt = time.Now().UTC().Unix()
+	}
+	var (
+		res sql.Result
+		err error
+	)
+	if serverID != nil {
+		res, err = d.sql.ExecContext(ctx,
+			`UPDATE alert_events SET read_at = ? WHERE read_at IS NULL AND server_id = ?`,
+			readAt, *serverID,
+		)
+	} else {
+		res, err = d.sql.ExecContext(ctx,
+			`UPDATE alert_events SET read_at = ? WHERE read_at IS NULL`,
+			readAt,
+		)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// CountUnreadAlertEvents returns the count of alert events where read_at IS NULL.
+func (d *DB) CountUnreadAlertEvents(ctx context.Context, serverID *int64) (int, error) {
+	var (
+		count int
+		err   error
+	)
+	if serverID != nil {
+		err = d.sql.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM alert_events WHERE read_at IS NULL AND server_id = ?`,
+			*serverID,
+		).Scan(&count)
+	} else {
+		err = d.sql.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM alert_events WHERE read_at IS NULL`,
+		).Scan(&count)
+	}
+	return count, err
 }
 
 const notificationChannelColumns = `id, type, name, config_enc, enabled, created_at, updated_at`

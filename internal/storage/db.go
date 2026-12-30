@@ -235,6 +235,7 @@ func migrate(sqlDB *sql.DB) error {
 			detail_json TEXT NOT NULL DEFAULT '{}',
 			notify_status TEXT NOT NULL DEFAULT '',
 			notify_error TEXT NOT NULL DEFAULT '',
+			read_at INTEGER,
 			created_at INTEGER NOT NULL,
 			FOREIGN KEY (server_id) REFERENCES servers(id) ON DELETE CASCADE
 		);`,
@@ -298,7 +299,40 @@ func migrate(sqlDB *sql.DB) error {
 			return fmt.Errorf("exec DDL failed: %w", err)
 		}
 	}
+	if err := ensureColumn(tx, "alert_events", "read_at", "INTEGER"); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("migrate alert_events.read_at failed: %w", err)
+	}
 	return tx.Commit()
+}
+
+func ensureColumn(tx *sql.Tx, table, column, colDef string) error {
+	rows, err := tx.Query(fmt.Sprintf(`PRAGMA table_info(%s);`, table))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			colType   string
+			notNull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+			return err
+		}
+		if strings.EqualFold(name, column) {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = tx.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s;`, table, column, colDef))
+	return err
 }
 
 func boolToInt(b bool) int {

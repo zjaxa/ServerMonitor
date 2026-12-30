@@ -72,8 +72,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const refreshActiveAlertCount = useCallback(async () => {
     try {
-      const events = await api.alerts.listEvents({ status: 'firing', limit: 200 });
-      setActiveAlertCount(events.length);
+      const unread = await api.alerts.unreadCount();
+      setActiveAlertCount(unread);
     } catch {
       // ignore
     }

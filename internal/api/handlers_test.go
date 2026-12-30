@@ -990,3 +990,76 @@ func TestLocalTrafficQuota_EndToEndFallbackAndOfficialPrecedence(t *testing.T) {
 		t.Fatalf("expected local_both quota_snapshots, got %+v", mBody.QuotaSnapshots)
 	}
 }
+
+func TestAlertEvents_MarkReadAndUnreadCountEndpoints(t *testing.T) {
+	env := newTestEnv(t, nil, nil)
+	cookie := env.setupAndLogin(t)
+
+	s1Rec := env.doJSON(t, http.MethodPost, "/api/servers", map[string]any{"name": "ddrn0"}, cookie)
+	s2Rec := env.doJSON(t, http.MethodPost, "/api/servers", map[string]any{"name": "tx-kr"}, cookie)
+	var s1, s2 struct {
+		Server struct {
+			ID int64 `json:"id"`
+		} `json:"server"`
+	}
+	_ = json.Unmarshal(s1Rec.Body.Bytes(), &s1)
+	_ = json.Unmarshal(s2Rec.Body.Bytes(), &s2)
+
+	e1, _ := env.db.InsertAlertEvent(context.Background(), &storage.AlertEvent{
+		ServerID: &s1.Server.ID, RuleType: alert.RuleTypeOffline, Severity: alert.SeverityCritical, Status: alert.StatusFiring, Title: "ddrn0 offline",
+	})
+	_, _ = env.db.InsertAlertEvent(context.Background(), &storage.AlertEvent{
+		ServerID: &s1.Server.ID, RuleType: alert.RuleTypeTrafficQuota, Severity: alert.SeverityWarning, Status: alert.StatusFiring, Title: "ddrn0 80%",
+	})
+	_, _ = env.db.InsertAlertEvent(context.Background(), &storage.AlertEvent{
+		ServerID: &s2.Server.ID, RuleType: alert.RuleTypeOffline, Severity: alert.SeverityCritical, Status: alert.StatusFiring, Title: "tx-kr offline",
+	})
+
+	// Unread count == 3.
+	cntRec := env.doJSON(t, http.MethodGet, "/api/alerts/events/unread-count", nil, cookie)
+	if cntRec.Code != http.StatusOK || !strings.Contains(cntRec.Body.String(), `"unread":3`) {
+		t.Fatalf("GET unread-count = %d %s", cntRec.Code, cntRec.Body.String())
+	}
+
+	// Mark single event read.
+	readOne := env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/alerts/events/%d/read", e1), nil, cookie)
+	if readOne.Code != http.StatusOK || !strings.Contains(readOne.Body.String(), `"is_read":true`) {
+		t.Fatalf("POST event read = %d %s", readOne.Code, readOne.Body.String())
+	}
+	read404 := env.doJSON(t, http.MethodPost, "/api/alerts/events/999999/read", nil, cookie)
+	if read404.Code != http.StatusNotFound {
+		t.Fatalf("POST missing event read = %d, want 404", read404.Code)
+	}
+
+	// Filter unread=true returns 2 events.
+	unreadRec := env.doJSON(t, http.MethodGet, "/api/alerts/events?unread=true", nil, cookie)
+	var unreadEvents []struct {
+		ID     int64 `json:"id"`
+		IsRead bool  `json:"is_read"`
+	}
+	_ = json.Unmarshal(unreadRec.Body.Bytes(), &unreadEvents)
+	if len(unreadEvents) != 2 {
+		t.Fatalf("unread=true returned %d events, want 2", len(unreadEvents))
+	}
+
+	// Mark all read for s1 only.
+	readS1 := env.doJSON(t, http.MethodPost, "/api/alerts/events/read-all", map[string]any{"server_id": s1.Server.ID}, cookie)
+	if readS1.Code != http.StatusOK || !strings.Contains(readS1.Body.String(), `"marked":1`) {
+		t.Fatalf("POST read-all(s1) = %d %s", readS1.Code, readS1.Body.String())
+	}
+
+	cntRec2 := env.doJSON(t, http.MethodGet, "/api/alerts/events/unread-count", nil, cookie)
+	if !strings.Contains(cntRec2.Body.String(), `"unread":1`) {
+		t.Fatalf("expected unread=1 after s1 read-all, got %s", cntRec2.Body.String())
+	}
+
+	// Mark all remaining read globally.
+	readAll := env.doJSON(t, http.MethodPost, "/api/alerts/events/read-all", nil, cookie)
+	if readAll.Code != http.StatusOK || !strings.Contains(readAll.Body.String(), `"marked":1`) {
+		t.Fatalf("POST read-all(global) = %d %s", readAll.Code, readAll.Body.String())
+	}
+	cntRec3 := env.doJSON(t, http.MethodGet, "/api/alerts/events/unread-count", nil, cookie)
+	if !strings.Contains(cntRec3.Body.String(), `"unread":0`) {
+		t.Fatalf("expected unread=0 after global read-all, got %s", cntRec3.Body.String())
+	}
+}

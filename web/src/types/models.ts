@@ -244,6 +244,8 @@ export interface AlertEvent {
   detail?: Record<string, unknown>;
   notify_status: string;
   notify_error?: string;
+  read_at?: number | null;
+  is_read?: boolean;
   created_at: number;
 }
 

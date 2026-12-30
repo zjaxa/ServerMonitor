@@ -358,17 +358,34 @@ export const api = {
       server_id?: number;
       status?: string;
       rule_type?: string;
+      unread?: boolean;
       limit?: number;
     }): Promise<AlertEvent[]> => {
       const params = new URLSearchParams();
       if (filters?.server_id != null) params.set('server_id', String(filters.server_id));
       if (filters?.status) params.set('status', filters.status);
       if (filters?.rule_type) params.set('rule_type', filters.rule_type);
+      if (filters?.unread != null) params.set('unread', String(filters.unread));
       if (filters?.limit != null) params.set('limit', String(filters.limit));
       const qs = params.toString() ? `?${params.toString()}` : '';
       const data = await request<AlertEvent[] | { items?: AlertEvent[] } | null>(`/api/alerts/events${qs}`);
       return asArray(data);
     },
+    unreadCount: async (serverId?: number): Promise<number> => {
+      const qs = serverId != null ? `?server_id=${serverId}` : '';
+      const res = await request<{ unread?: number }>(`/api/alerts/events/unread-count${qs}`);
+      return typeof res?.unread === 'number' ? res.unread : 0;
+    },
+    markEventRead: (id: number) =>
+      request<{ ok?: boolean; id: number; read_at: number; is_read: boolean }>(
+        `/api/alerts/events/${id}/read`,
+        { method: 'POST' }
+      ),
+    markAllEventsRead: (serverId?: number) =>
+      request<{ ok?: boolean; marked: number; read_at: number }>('/api/alerts/events/read-all', {
+        method: 'POST',
+        body: JSON.stringify(serverId != null ? { server_id: serverId } : {}),
+      }),
   },
 
   channels: {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Bell, Pencil, Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
+import { Bell, Check, CheckCheck, Pencil, Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
 import { api } from '../api/client';
 import { PageHeader } from '../components/Layout';
 import { formatRuleParamsSummary, RuleEditorModal } from '../components/RuleEditorModal';
@@ -32,6 +32,9 @@ export function AlertsPage() {
   const [filterServerId, setFilterServerId] = useState<string>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [filterType, setFilterType] = useState<string>('all');
+  const [filterRead, setFilterRead] = useState<'all' | 'unread' | 'read'>('all');
+  const [markingAll, setMarkingAll] = useState(false);
+  const [markingId, setMarkingId] = useState<number | null>(null);
 
   // Rule Editor Modal
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
@@ -69,14 +72,61 @@ export function AlertsPage() {
   const globalRules = useMemo(() => rules.filter((r) => r.server_id === null), [rules]);
   const overrideRules = useMemo(() => rules.filter((r) => r.server_id !== null), [rules]);
 
+  const unreadCount = useMemo(
+    () => events.filter((ev) => !ev.is_read && ev.read_at == null).length,
+    [events]
+  );
+
   const filteredEvents = useMemo(() => {
     return events.filter((ev) => {
+      const isRead = Boolean(ev.is_read || ev.read_at != null);
       if (filterServerId !== 'all' && String(ev.server_id) !== filterServerId) return false;
       if (filterStatus !== 'all' && ev.status !== filterStatus) return false;
       if (filterType !== 'all' && ev.rule_type !== filterType) return false;
+      if (filterRead === 'unread' && isRead) return false;
+      if (filterRead === 'read' && !isRead) return false;
       return true;
     });
-  }, [events, filterServerId, filterStatus, filterType]);
+  }, [events, filterServerId, filterStatus, filterType, filterRead]);
+
+  const handleMarkRead = async (ev: AlertEvent) => {
+    setMarkingId(ev.id);
+    setError('');
+    try {
+      const res = await api.alerts.markEventRead(ev.id);
+      setEvents((prev) =>
+        prev.map((item) =>
+          item.id === ev.id ? { ...item, is_read: true, read_at: res.read_at } : item
+        )
+      );
+      void refreshActiveAlertCount();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '标记已读失败');
+    } finally {
+      setMarkingId(null);
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    setMarkingAll(true);
+    setError('');
+    try {
+      const scopedServerId = filterServerId !== 'all' ? Number(filterServerId) : undefined;
+      const res = await api.alerts.markAllEventsRead(scopedServerId);
+      setEvents((prev) =>
+        prev.map((item) => {
+          if (scopedServerId != null && item.server_id !== scopedServerId) return item;
+          if (item.is_read || item.read_at != null) return item;
+          return { ...item, is_read: true, read_at: res.read_at };
+        })
+      );
+      void refreshActiveAlertCount();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '批量标记已读失败');
+    } finally {
+      setMarkingAll(false);
+    }
+  };
 
   const handleToggleRule = async (rule: AlertRule) => {
     try {
@@ -154,6 +204,11 @@ export function AlertsPage() {
         >
           <Bell className="h-4 w-4" />
           <span>告警事件记录 ({events.length})</span>
+          {unreadCount > 0 ? (
+            <span className="ml-0.5 inline-flex min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white tabular-nums">
+              {unreadCount} 未读
+            </span>
+          ) : null}
         </button>
         <button
           type="button"
@@ -207,6 +262,32 @@ export function AlertsPage() {
               <option value="bandwidth_spike">带宽异常飙升</option>
               <option value="provider_sync_error">运营商同步异常</option>
             </select>
+
+            <select
+              value={filterRead}
+              onChange={(e) => setFilterRead(e.target.value as 'all' | 'unread' | 'read')}
+              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+            >
+              <option value="all">全部阅读状态</option>
+              <option value="unread">仅看未读 ({unreadCount})</option>
+              <option value="read">仅看已读</option>
+            </select>
+
+            <button
+              type="button"
+              disabled={markingAll || unreadCount === 0}
+              onClick={() => void handleMarkAllRead()}
+              className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <CheckCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>
+                {markingAll
+                  ? '处理中...'
+                  : filterServerId !== 'all'
+                    ? '当前服务器全部已读'
+                    : `全部标为已读${unreadCount > 0 ? ` (${unreadCount})` : ''}`}
+              </span>
+            </button>
           </div>
 
           <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
@@ -225,19 +306,31 @@ export function AlertsPage() {
                       <th className="px-4 py-3 font-medium">状态</th>
                       <th className="px-4 py-3 font-medium">告警内容</th>
                       <th className="px-4 py-3 font-medium">通知状态</th>
+                      <th className="px-4 py-3 text-right font-medium">操作</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {filteredEvents.map((ev) => {
                       const srv = serverMap.get(ev.server_id);
                       const sev = getSeverityInfo(ev.severity);
+                      const isRead = Boolean(ev.is_read || ev.read_at != null);
                       return (
                         <tr
                           key={ev.id}
-                          className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
+                          className={`transition-colors hover:bg-slate-50/70 dark:hover:bg-slate-800/40 ${
+                            isRead ? 'opacity-75' : 'bg-indigo-50/30 dark:bg-indigo-500/5'
+                          }`}
                         >
                           <td className="whitespace-nowrap px-4 py-3 font-mono text-slate-600 dark:text-slate-300 tabular-nums">
-                            {formatTimestamp(ev.created_at, settings.timezone)}
+                            <span className="inline-flex items-center gap-2">
+                              <span
+                                title={isRead ? '已读' : '未读'}
+                                className={`h-2 w-2 rounded-full ${
+                                  isRead ? 'bg-slate-300 dark:bg-slate-700' : 'bg-red-500'
+                                }`}
+                              />
+                              {formatTimestamp(ev.created_at, settings.timezone)}
+                            </span>
                           </td>
                           <td className="whitespace-nowrap px-4 py-3 font-medium">
                             <Link
@@ -286,6 +379,31 @@ export function AlertsPage() {
                                 {ev.notify_error}
                               </div>
                             ) : null}
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3 text-right">
+                            {isRead ? (
+                              <span
+                                title={
+                                  ev.read_at
+                                    ? `已读于 ${formatTimestamp(ev.read_at, settings.timezone)}`
+                                    : '已读'
+                                }
+                                className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400"
+                              >
+                                <Check className="h-3 w-3" />
+                                已读
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={markingId === ev.id}
+                                onClick={() => void handleMarkRead(ev)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25"
+                              >
+                                <Check className="h-3 w-3" />
+                                {markingId === ev.id ? '标记中...' : '标为已读'}
+                              </button>
+                            )}
                           </td>
                         </tr>
                       );

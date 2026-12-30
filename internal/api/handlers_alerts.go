@@ -45,6 +45,8 @@ type alertEventResponse struct {
 	Detail       json.RawMessage `json:"detail"`
 	NotifyStatus string          `json:"notify_status"`
 	NotifyError  string          `json:"notify_error,omitempty"`
+	ReadAt       *int64          `json:"read_at"`
+	IsRead       bool            `json:"is_read"`
 	CreatedAt    int64           `json:"created_at"`
 }
 
@@ -255,9 +257,19 @@ func (s *apiServer) handleListAlertEvents(w http.ResponseWriter, r *http.Request
 
 	filterStatus := strings.TrimSpace(r.URL.Query().Get("status"))
 	filterType := strings.TrimSpace(r.URL.Query().Get("rule_type"))
+	filterUnreadRaw := strings.TrimSpace(r.URL.Query().Get("unread"))
+	var filterUnread *bool
+	if filterUnreadRaw != "" {
+		v, err := strconv.ParseBool(filterUnreadRaw)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid unread filter")
+			return
+		}
+		filterUnread = &v
+	}
 
 	fetchLimit := limit
-	if filterStatus != "" || filterType != "" {
+	if filterStatus != "" || filterType != "" || filterUnread != nil {
 		fetchLimit = 1000
 	}
 
@@ -282,6 +294,10 @@ func (s *apiServer) handleListAlertEvents(w http.ResponseWriter, r *http.Request
 		if filterType != "" && ev.RuleType != filterType {
 			continue
 		}
+		isRead := ev.ReadAt != nil
+		if filterUnread != nil && *filterUnread == isRead {
+			continue
+		}
 		detailRaw := json.RawMessage("{}")
 		if trimmed := strings.TrimSpace(ev.DetailJSON); trimmed != "" && json.Valid([]byte(trimmed)) {
 			detailRaw = json.RawMessage(trimmed)
@@ -301,6 +317,8 @@ func (s *apiServer) handleListAlertEvents(w http.ResponseWriter, r *http.Request
 			Detail:       detailRaw,
 			NotifyStatus: ev.NotifyStatus,
 			NotifyError:  ev.NotifyError,
+			ReadAt:       ev.ReadAt,
+			IsRead:       isRead,
 			CreatedAt:    ev.CreatedAt,
 		})
 		if len(out) >= limit {
@@ -308,6 +326,87 @@ func (s *apiServer) handleListAlertEvents(w http.ResponseWriter, r *http.Request
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *apiServer) handleUnreadAlertCount(w http.ResponseWriter, r *http.Request) {
+	var serverID *int64
+	if raw := strings.TrimSpace(r.URL.Query().Get("server_id")); raw != "" {
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || v <= 0 {
+			writeJSONError(w, http.StatusBadRequest, "invalid server_id filter")
+			return
+		}
+		serverID = &v
+	}
+	count, err := s.db.CountUnreadAlertEvents(r.Context(), serverID)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to count unread alert events")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"unread": count})
+}
+
+func (s *apiServer) handleMarkAlertEventRead(w http.ResponseWriter, r *http.Request) {
+	id, err := parsePathID(r, "id")
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	now := time.Now().UTC().Unix()
+	if err := s.db.MarkAlertEventRead(r.Context(), id, now); err != nil {
+		if isNotFound(err) {
+			writeJSONError(w, http.StatusNotFound, "alert event not found")
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "failed to mark alert event as read")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"id":      id,
+		"read_at": now,
+		"is_read": true,
+	})
+}
+
+func (s *apiServer) handleMarkAllAlertEventsRead(w http.ResponseWriter, r *http.Request) {
+	var serverID *int64
+	if raw := strings.TrimSpace(r.URL.Query().Get("server_id")); raw != "" {
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || v <= 0 {
+			writeJSONError(w, http.StatusBadRequest, "invalid server_id filter")
+			return
+		}
+		serverID = &v
+	}
+	if serverID == nil && r.ContentLength > 0 {
+		var body struct {
+			ServerID *int64 `json:"server_id"`
+		}
+		if err := decodeJSON(w, r, &body); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if body.ServerID != nil {
+			if *body.ServerID <= 0 {
+				writeJSONError(w, http.StatusBadRequest, "invalid server_id")
+				return
+			}
+			serverID = body.ServerID
+		}
+	}
+
+	now := time.Now().UTC().Unix()
+	marked, err := s.db.MarkAllAlertEventsRead(r.Context(), serverID, now)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to mark alert events as read")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"marked":  marked,
+		"read_at": now,
+	})
 }
 
 func (s *apiServer) handleListChannelTypes(w http.ResponseWriter, _ *http.Request) {

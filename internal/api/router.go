@@ -144,6 +144,9 @@ func NewRouter(deps Dependencies) http.Handler {
 	mux.Handle("PUT /api/alerts/rules/{id}", protect(s.handleUpdateAlertRule))
 	mux.Handle("DELETE /api/alerts/rules/{id}", protect(s.handleDeleteAlertRule))
 	mux.Handle("GET /api/alerts/events", protect(s.handleListAlertEvents))
+	mux.Handle("GET /api/alerts/events/unread-count", protect(s.handleUnreadAlertCount))
+	mux.Handle("POST /api/alerts/events/{id}/read", protect(s.handleMarkAlertEventRead))
+	mux.Handle("POST /api/alerts/events/read-all", protect(s.handleMarkAllAlertEventsRead))
 
 	mux.Handle("GET /api/channels/types", protect(s.handleListChannelTypes))
 	mux.Handle("GET /api/channels", protect(s.handleListChannels))

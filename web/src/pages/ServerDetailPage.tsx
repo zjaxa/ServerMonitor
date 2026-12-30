@@ -3,6 +3,8 @@ import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Bell,
+  Check,
+  CheckCheck,
   Clock,
   Cpu,
   Gauge,
@@ -58,7 +60,7 @@ function toDatetimeLocalValue(date: Date): string {
 export function ServerDetailPage() {
   const { id } = useParams<{ id: string }>();
   const serverId = Number(id);
-  const { theme, settings } = useApp();
+  const { theme, settings, refreshActiveAlertCount } = useApp();
 
   const [server, setServer] = useState<ServerSummary | null>(null);
   const [metrics, setMetrics] = useState<ServerMetricsResponse | null>(null);
@@ -86,6 +88,8 @@ export function ServerDetailPage() {
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<AlertRule | null>(null);
   const [overrideRuleType, setOverrideRuleType] = useState<AlertRule['rule_type']>('offline');
+  const [markingEventId, setMarkingEventId] = useState<number | null>(null);
+  const [markingAllEvents, setMarkingAllEvents] = useState(false);
 
   const loadServer = useCallback(async () => {
     if (!Number.isFinite(serverId)) return;
@@ -226,6 +230,45 @@ export function ServerDetailPage() {
       await loadServerAlerts();
     } catch (err) {
       setError(err instanceof Error ? err.message : '删除规则失败');
+    }
+  };
+
+  const serverUnreadCount = useMemo(
+    () => events.filter((ev) => !ev.is_read && ev.read_at == null).length,
+    [events]
+  );
+
+  const handleMarkEventRead = async (ev: AlertEvent) => {
+    setMarkingEventId(ev.id);
+    try {
+      const res = await api.alerts.markEventRead(ev.id);
+      setEvents((prev) =>
+        prev.map((item) =>
+          item.id === ev.id ? { ...item, is_read: true, read_at: res.read_at } : item
+        )
+      );
+      void refreshActiveAlertCount();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '标记已读失败');
+    } finally {
+      setMarkingEventId(null);
+    }
+  };
+
+  const handleMarkServerEventsRead = async () => {
+    setMarkingAllEvents(true);
+    try {
+      const res = await api.alerts.markAllEventsRead(serverId);
+      setEvents((prev) =>
+        prev.map((item) =>
+          item.is_read || item.read_at != null ? item : { ...item, is_read: true, read_at: res.read_at }
+        )
+      );
+      void refreshActiveAlertCount();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '批量标记已读失败');
+    } finally {
+      setMarkingAllEvents(false);
     }
   };
 
@@ -583,9 +626,27 @@ export function ServerDetailPage() {
 
           {/* Server Alert Event History */}
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-            <h3 className="mb-3 text-sm font-semibold text-slate-900 dark:text-white">
-              本机历史告警记录
-            </h3>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                本机历史告警记录
+                {serverUnreadCount > 0 ? (
+                  <span className="ml-2 inline-flex items-center rounded-full bg-red-500 px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums">
+                    {serverUnreadCount} 未读
+                  </span>
+                ) : null}
+              </h3>
+              {events.length > 0 ? (
+                <button
+                  type="button"
+                  disabled={markingAllEvents || serverUnreadCount === 0}
+                  onClick={() => void handleMarkServerEventsRead()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <CheckCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>{markingAllEvents ? '处理中...' : '本机全部标为已读'}</span>
+                </button>
+              ) : null}
+            </div>
             {events.length === 0 ? (
               <p className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
                 该服务器暂无告警历史记录
@@ -599,16 +660,25 @@ export function ServerDetailPage() {
                       <th className="py-2 pr-3 font-medium">类型 / 级别</th>
                       <th className="py-2 pr-3 font-medium">状态</th>
                       <th className="py-2 pr-3 font-medium">标题</th>
-                      <th className="py-2 font-medium">通知投递</th>
+                      <th className="py-2 pr-3 font-medium">通知投递</th>
+                      <th className="py-2 text-right font-medium">操作</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {events.map((ev) => {
                       const sev = getSeverityInfo(ev.severity);
+                      const isRead = Boolean(ev.is_read || ev.read_at != null);
                       return (
-                        <tr key={ev.id}>
+                        <tr key={ev.id} className={isRead ? 'opacity-75' : ''}>
                           <td className="whitespace-nowrap py-2.5 pr-3 font-mono text-slate-600 dark:text-slate-300 tabular-nums">
-                            {formatTimestamp(ev.created_at, settings.timezone)}
+                            <span className="inline-flex items-center gap-1.5">
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${
+                                  isRead ? 'bg-slate-300 dark:bg-slate-700' : 'bg-red-500'
+                                }`}
+                              />
+                              {formatTimestamp(ev.created_at, settings.timezone)}
+                            </span>
                           </td>
                           <td className="whitespace-nowrap py-2.5 pr-3">
                             <span className="mr-1.5 text-slate-700 dark:text-slate-300">
@@ -634,9 +704,34 @@ export function ServerDetailPage() {
                           <td className="py-2.5 pr-3 text-slate-800 dark:text-slate-200">
                             {ev.title}
                           </td>
-                          <td className="whitespace-nowrap py-2.5 text-slate-500 dark:text-slate-400">
+                          <td className="whitespace-nowrap py-2.5 pr-3 text-slate-500 dark:text-slate-400">
                             {ev.notify_status}
                             {ev.notify_error ? ` (${ev.notify_error})` : ''}
+                          </td>
+                          <td className="whitespace-nowrap py-2.5 text-right">
+                            {isRead ? (
+                              <span
+                                title={
+                                  ev.read_at
+                                    ? `已读于 ${formatTimestamp(ev.read_at, settings.timezone)}`
+                                    : '已读'
+                                }
+                                className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400"
+                              >
+                                <Check className="h-3 w-3" />
+                                已读
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={markingEventId === ev.id}
+                                onClick={() => void handleMarkEventRead(ev)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
+                              >
+                                <Check className="h-3 w-3" />
+                                {markingEventId === ev.id ? '处理中...' : '标为已读'}
+                              </button>
+                            )}
                           </td>
                         </tr>
                       );

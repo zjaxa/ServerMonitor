@@ -153,7 +153,7 @@ type AlertState struct {
 	ResolvedAt     *int64 `json:"resolved_at"`
 }
 
-// AlertEvent is an immutable audit log entry for alert firing/recovery and notification delivery.
+// AlertEvent is an audit log entry for alert firing/recovery and notification delivery.
 type AlertEvent struct {
 	ID           int64  `json:"id"`
 	ServerID     *int64 `json:"server_id"`
@@ -164,6 +164,7 @@ type AlertEvent struct {
 	DetailJSON   string `json:"detail_json"`
 	NotifyStatus string `json:"notify_status"`
 	NotifyError  string `json:"notify_error"`
+	ReadAt       *int64 `json:"read_at"`
 	CreatedAt    int64  `json:"created_at"`
 }
 
