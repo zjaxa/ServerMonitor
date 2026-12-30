@@ -453,4 +453,56 @@ func TestValidateCredentials_DefaultURLAndCustomURL(t *testing.T) {
 			t.Fatalf("error leaked credentials: %q", err.Error())
 		}
 	})
+
+	t.Run("parses RackNerd ctrl wrapped XML response (<ctrl>...</ctrl>)", func(t *testing.T) {
+		client := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/xml; charset=UTF-8"}},
+					Body: io.NopCloser(strings.NewReader(
+						`<?xml version="1.0" encoding="UTF-8"?><ctrl><status>success</status><statusmsg></statusmsg><hostname>ddrn0</hostname><ipaddress>192.3.81.206</ipaddress><bw>2147483648000,1814194185830,333289462170,84</bw></ctrl>`,
+					)),
+				}, nil
+			}),
+		}
+		adapter := racknerd.NewAdapter(client)
+		snap, err := adapter.FetchQuota(
+			context.Background(),
+			provider.RawCredentials{"key": "k1", "hash": "h1", "panel_url": "https://ctrl.racknerd.com/api/client/command.php"},
+			provider.BindingConfig{},
+		)
+		if err != nil {
+			t.Fatalf("FetchQuota(<ctrl>) unexpected error: %v", err)
+		}
+		if snap.TotalBytes != 2147483648000 || snap.UsedBytes != 1814194185830 || snap.FreeBytes != 333289462170 {
+			t.Fatalf("unexpected quota bytes: %+v", snap)
+		}
+		if snap.BillingDirection != provider.BillingDirectionBoth {
+			t.Fatalf("BillingDirection = %q, want both", snap.BillingDirection)
+		}
+	})
+
+	t.Run("parses RackNerd ctrl wrapped error status", func(t *testing.T) {
+		client := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/xml; charset=UTF-8"}},
+					Body: io.NopCloser(strings.NewReader(
+						`<?xml version="1.0" encoding="UTF-8"?><ctrl><status>error</status><statusmsg>Invalid key or hash</statusmsg></ctrl>`,
+					)),
+				}, nil
+			}),
+		}
+		adapter := racknerd.NewAdapter(client)
+		err := adapter.ValidateCredentials(
+			context.Background(),
+			provider.RawCredentials{"key": "k1", "hash": "h1"},
+			provider.AccountConfig{},
+		)
+		if err == nil || !strings.Contains(err.Error(), "Invalid key or hash") {
+			t.Fatalf("err = %v, want Invalid key or hash", err)
+		}
+	})
 }

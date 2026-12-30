@@ -208,9 +208,67 @@ func parseSolusVMXML(raw []byte) (*solusVMInfo, error) {
 	wrapped = append(wrapped, trimmed...)
 	wrapped = append(wrapped, "</root>"...)
 
+	// Decode token-by-token so both bare SolusVM XML fragments (<status>...</status><bw>...</bw>)
+	// and panel-wrapped XML documents (such as RackNerd's <ctrl><status>...</status><bw>...</bw></ctrl>)
+	// are parsed cleanly while still enforcing well-formed XML.
+	dec := xml.NewDecoder(bytes.NewReader(wrapped))
 	var info solusVMInfo
-	if err := xml.Unmarshal(wrapped, &info); err != nil {
-		return nil, fmt.Errorf("invalid XML response: %w", err)
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("invalid XML response: %w", err)
+		}
+		se, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(se.Name.Local) {
+		case "status":
+			var v string
+			if err := dec.DecodeElement(&v, &se); err != nil {
+				return nil, fmt.Errorf("invalid XML response: %w", err)
+			}
+			info.Status = v
+		case "statusmsg":
+			var v string
+			if err := dec.DecodeElement(&v, &se); err != nil {
+				return nil, fmt.Errorf("invalid XML response: %w", err)
+			}
+			info.StatusMsg = v
+		case "bw":
+			var v string
+			if err := dec.DecodeElement(&v, &se); err != nil {
+				return nil, fmt.Errorf("invalid XML response: %w", err)
+			}
+			info.BW = v
+		case "ipaddress":
+			var v string
+			if err := dec.DecodeElement(&v, &se); err != nil {
+				return nil, fmt.Errorf("invalid XML response: %w", err)
+			}
+			info.IPAddress = v
+		case "ipaddr":
+			var v string
+			if err := dec.DecodeElement(&v, &se); err != nil {
+				return nil, fmt.Errorf("invalid XML response: %w", err)
+			}
+			info.IPAddr = v
+		case "hostname":
+			var v string
+			if err := dec.DecodeElement(&v, &se); err != nil {
+				return nil, fmt.Errorf("invalid XML response: %w", err)
+			}
+			info.Hostname = v
+		case "vmstat":
+			var v string
+			if err := dec.DecodeElement(&v, &se); err != nil {
+				return nil, fmt.Errorf("invalid XML response: %w", err)
+			}
+			info.VMStat = v
+		}
 	}
 
 	status := strings.ToLower(strings.TrimSpace(info.Status))
