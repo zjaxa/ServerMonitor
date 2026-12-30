@@ -29,7 +29,9 @@ import (
 func main() {
 	logger := log.New(os.Stdout, "[servermonitor] ", log.LstdFlags|log.LUTC)
 
+	bindAddr := envOrDefault("BIND_ADDR", "")
 	port := envOrDefault("PORT", "8080")
+	listenAddr := bindAddr + ":" + port
 	dataDir := envOrDefault("DATA_DIR", "./data")
 	agentBinDir := envOrDefault("AGENT_BIN_DIR", "./bin")
 	masterKeyEnv := strings.TrimSpace(os.Getenv("SERVERMONITOR_MASTER_KEY"))
@@ -145,7 +147,7 @@ func main() {
 	})
 
 	httpServer := &http.Server{
-		Addr:              ":" + port,
+		Addr:              listenAddr,
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
@@ -153,7 +155,7 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Printf("ServerMonitor listening on :%s (data=%s, agent_bins=%s)", port, dataDir, agentBinDir)
+		logger.Printf("ServerMonitor listening on %s (data=%s, agent_bins=%s)", listenAddr, dataDir, agentBinDir)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
