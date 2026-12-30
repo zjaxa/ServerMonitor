@@ -1,0 +1,22 @@
+services:
+  servermonitor:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: servermonitor:latest
+    container_name: servermonitor
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      PORT: "8080"
+      DATA_DIR: /data
+      AGENT_BIN_DIR: /app/bin
+      TZ: "${TZ:-Asia/Shanghai}"
+      # Optional 64-char hex or base64 32-byte AES-256 master key.
+      # When omitted, ServerMonitor auto-generates and persists a 0600 key file in /data.
+      SERVERMONITOR_MASTER_KEY: "${SERVERMONITOR_MASTER_KEY:-}"
+      # Set to "true" when serving behind HTTPS (reverse proxy or TLS termination).
+      SECURE_COOKIE: "${SECURE_COOKIE:-false}"
+    volumes:
+      - ./data:/data
